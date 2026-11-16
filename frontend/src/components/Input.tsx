@@ -23,7 +23,13 @@ export const Input: React.FC<InputProps> = ({ label, error, style, isNumeric, is
 
   // 🔧 Déduire les props du mode téléphone
   const effectiveMaxLength = isPhone ? 9 : props.maxLength;
-  const effectiveKeyboardType = isPhone ? (Platform.OS === 'ios' ? 'number-pad' : 'numeric') : (isNumeric ? (Platform.OS === 'ios' ? 'decimal-pad' : 'numeric') : props.keyboardType);
+  // Web : 'numeric' devient inputMode="numeric" → l'iPhone n'affiche que des
+  // chiffres, SANS virgule (impossible de saisir 2,5 kg). 'decimal-pad' devient
+  // inputMode="decimal" : chiffres + séparateur décimal. Android natif garde
+  // 'numeric' (son pavé propose déjà la virgule).
+  const effectiveKeyboardType = isPhone
+    ? (Platform.OS === 'ios' ? 'number-pad' : 'numeric')
+    : (isNumeric ? (Platform.OS === 'android' ? 'numeric' : 'decimal-pad') : props.keyboardType);
 
   const handleChangeText = useCallback((text: string) => {
     // 🔧 Mode téléphone : chiffres uniquement, max 9
