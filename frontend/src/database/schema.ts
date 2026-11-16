@@ -32,7 +32,7 @@
  *    (ex: -1, -2...). Le SyncManager remplace par le vrai ID après synchro.
  *  - `_needs_sync INTEGER DEFAULT 0` : marque les records créés/modifiés offline.
  */
-export const VERSION = 13;
+export const VERSION = 14;
 
 // Migrations incrémentales (appliquées seulement si _schema_version < VERSION)
 export const MIGRATIONS: { from: number; sql: string[] }[] = [
@@ -249,6 +249,26 @@ export const MIGRATIONS: { from: number; sql: string[] }[] = [
        FROM feed_preparations_old fp
        LEFT JOIN lots l ON l.id = fp.lot_id`,
       `DROP TABLE feed_preparations_old`,
+    ],
+  },
+  {
+    from: 13,
+    sql: [
+      // Ajustements de stock (correction manuelle : inventaire, perte, casse…).
+      `CREATE TABLE IF NOT EXISTS stock_adjustments (
+    id INTEGER PRIMARY KEY,
+    farm_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL,          -- 'FEED' (matière première) | 'HEALTH'
+    item_name TEXT NOT NULL,
+    quantity_delta REAL NOT NULL,     -- signé : + ajout, − retrait
+    date TEXT NOT NULL,
+    reason TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ACTIF',
+    created_by_id INTEGER,
+    created_at TEXT,
+    updated_at TEXT,
+    _needs_sync INTEGER DEFAULT 0
+  )`,
     ],
   },
 ];
@@ -806,6 +826,22 @@ export const SCHEMA_SQL: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status)`,
   `CREATE INDEX IF NOT EXISTS idx_lot_expenses_lot ON lot_expenses(lot_id)`,
   `CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id)`,
+
+  // ─── Ajustements de stock (voir StockAdjustment côté Django) ───
+  `CREATE TABLE IF NOT EXISTS stock_adjustments (
+    id INTEGER PRIMARY KEY,
+    farm_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL,          -- 'FEED' (matière première) | 'HEALTH'
+    item_name TEXT NOT NULL,
+    quantity_delta REAL NOT NULL,     -- signé : + ajout, − retrait
+    date TEXT NOT NULL,
+    reason TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ACTIF',
+    created_by_id INTEGER,
+    created_at TEXT,
+    updated_at TEXT,
+    _needs_sync INTEGER DEFAULT 0
+  )`,
 ];
 
 /** Prochain ID négatif disponible pour création offline */
@@ -823,7 +859,7 @@ export const NEXT_NEGATIVE_ID_SQL = `SELECT COALESCE(MIN(id), 0) AS min_id FROM 
   SELECT MIN(id) FROM bonuses UNION ALL SELECT MIN(id) FROM employee_requests UNION ALL
   SELECT MIN(id) FROM health_alerts UNION ALL SELECT MIN(id) FROM activity_logs UNION ALL
   SELECT MIN(id) FROM lot_expenses UNION ALL SELECT MIN(id) FROM sale_payments UNION ALL
-  SELECT MIN(id) FROM egg_conversions UNION ALL SELECT MIN(local_id) FROM id_mapping UNION ALL
+  SELECT MIN(id) FROM egg_conversions UNION ALL SELECT MIN(id) FROM stock_adjustments UNION ALL SELECT MIN(local_id) FROM id_mapping UNION ALL
   SELECT MIN(local_id) FROM sync_queue
 )`;
 

@@ -335,6 +335,36 @@ class HealthPurchase(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expense = models.OneToOneField(Expense, on_delete=models.SET_NULL, null=True, blank=True, related_name='health_purchase_origin')
 
+class StockAdjustment(models.Model):
+    """Correction manuelle d'un stock (inventaire physique, perte, casse, produit
+    périmé, stock de départ…). Le stock n'est jamais saisi directement : il est
+    recalculé = achats − consommations ± ajustements. Un ajustement est donc
+    une opération à part entière, datée et motivée, annulable, et prise en
+    compte par les contrôles chronologiques. Sans impact financier (ce n'est
+    ni un achat ni une dépense)."""
+    ITEM_TYPES = (('FEED', 'Matière première'), ('HEALTH', 'Produit de santé'))
+    farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='stock_adjustments')
+    item_type = models.CharField(max_length=10, choices=ITEM_TYPES)
+    # = FeedInventory.feed_type ou HealthInventory.product_name
+    item_name = models.CharField(max_length=255)
+    # Signé : positif = ajout au stock, négatif = retrait.
+    quantity_delta = models.DecimalField(max_digits=12, decimal_places=2)
+    date = models.DateField()
+    reason = models.CharField(max_length=255, blank=True, default='')
+    status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+        indexes = [models.Index(fields=['farm', 'item_type', 'item_name'])]
+
+    def __str__(self):
+        sign = '+' if self.quantity_delta >= 0 else ''
+        return f"Ajustement {self.item_name} {sign}{self.quantity_delta} le {self.date}"
+
+
 class Reminder(models.Model):
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='reminders')
     lot = models.ForeignKey(Lot, on_delete=models.SET_NULL, null=True, blank=True, related_name='reminders')

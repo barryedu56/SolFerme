@@ -1054,7 +1054,7 @@ const safeEnqueue = async (operation: string, endpoint: string, payload: any, lo
 export const CANCELLABLE_TABLES = new Set([
   'productions', 'sales', 'feeds', 'health_records', 'chicken_movements',
   'expenses', 'feed_purchases', 'health_purchases', 'feed_preparations',
-  'payrolls', 'bonuses', 'egg_conversions', 'sale_payments',
+  'payrolls', 'bonuses', 'egg_conversions', 'sale_payments', 'stock_adjustments',
 ]);
 
 // --- Handler principal d'écriture offline ---
@@ -1312,6 +1312,20 @@ const recalculatePreparedFeedInventoryLocally = async (farmId?: number | null): 
   }
 };
 
+/** Somme signée des ajustements de stock ACTIFS d'une ferme, par article. */
+const adjustmentTotalsLocally = async (farmId: number, itemType: 'FEED' | 'HEALTH'): Promise<Map<string, number>> => {
+  const map = new Map<string, number>();
+  try {
+    const rows = await queryAll<any>(
+      `SELECT item_name, SUM(quantity_delta) AS total FROM stock_adjustments
+       WHERE farm_id = ? AND item_type = ? AND status = 'ACTIF' GROUP BY item_name`,
+      [farmId, itemType]
+    );
+    for (const r of rows) if (r.item_name) map.set(r.item_name, Number(r.total || 0));
+  } catch { /* table absente (ancienne base) : aucun ajustement */ }
+  return map;
+};
+
 /**
  * Recalcule feed_inventory (matières premières) pour une FERME.
  * Miroir du signal Django : achats de la ferme − consommation dans ses mélanges.
@@ -1333,16 +1347,19 @@ const recalculateFeedInventoryLocally = async (farmId?: number | null): Promise<
     );
     const ingredientsMap = new Map<string, number>();
     for (const ing of ingredientsUsed) ingredientsMap.set(ing.material_name, Number(ing.used || 0));
+    const adjustMap = await adjustmentTotalsLocally(farmId, 'FEED');
 
     await runSqlAsync(`DELETE FROM feed_inventory WHERE farm_id = ?`, [farmId]);
     emitDataChange({ tableName: 'feed_inventory', action: 'DELETE' });
     const now = new Date().toISOString();
-    for (const p of purchases) {
-      if (!p.feed_type) continue;
-      const net = Math.max(0, Number(p.total || 0) - (ingredientsMap.get(p.feed_type) || 0));
+    const purchasedMap = new Map<string, number>();
+    for (const p of purchases) if (p.feed_type) purchasedMap.set(p.feed_type, Number(p.total || 0));
+    const names = new Set<string>([...purchasedMap.keys(), ...adjustMap.keys()]);
+    for (const name of names) {
+      const net = Math.max(0, (purchasedMap.get(name) || 0) - (ingredientsMap.get(name) || 0) + (adjustMap.get(name) || 0));
       if (net > 0) {
         await insertOrReplaceRow('feed_inventory', {
-          farm_id: farmId, feed_type: p.feed_type, quantity_kg: net,
+          farm_id: farmId, feed_type: name, quantity_kg: net,
           updated_at: now, _needs_sync: 0,
         });
       }
@@ -1371,16 +1388,29 @@ const recalculateHealthInventoryLocally = async (farmId?: number | null): Promis
     );
     const usedMap = new Map<string, number>();
     for (const t of treatments) usedMap.set(t.product_name, Number(t.used || 0));
+    const adjustMap = await adjustmentTotalsLocally(farmId, 'HEALTH');
+    // Unité / type : ceux du dernier achat, sinon ceux déjà connus en stock.
+    const previous = await queryAll<any>(`SELECT product_name, product_type, unit FROM health_inventory WHERE farm_id = ?`, [farmId]);
+    const meta = new Map<string, { product_type: string; unit: string }>();
+    for (const r of previous) meta.set(r.product_name, { product_type: r.product_type, unit: r.unit });
+    const purchasedMap = new Map<string, number>();
+    for (const p of purchases) {
+      if (!p.product_name) continue;
+      purchasedMap.set(p.product_name, (purchasedMap.get(p.product_name) || 0) + Number(p.total || 0));
+      meta.set(p.product_name, { product_type: p.product_type || 'Autre', unit: p.unit || 'Flacon' });
+    }
 
     await runSqlAsync(`DELETE FROM health_inventory WHERE farm_id = ?`, [farmId]);
     emitDataChange({ tableName: 'health_inventory', action: 'DELETE' });
     const now = new Date().toISOString();
-    for (const p of purchases) {
-      const net = Math.max(0, Number(p.total || 0) - (usedMap.get(p.product_name) || 0));
-      if (p.product_name && net > 0) {
+    const names = new Set<string>([...purchasedMap.keys(), ...adjustMap.keys()]);
+    for (const name of names) {
+      const net = Math.max(0, (purchasedMap.get(name) || 0) - (usedMap.get(name) || 0) + (adjustMap.get(name) || 0));
+      if (net > 0) {
+        const m = meta.get(name);
         await insertOrReplaceRow('health_inventory', {
-          farm_id: farmId, product_name: p.product_name, product_type: p.product_type || 'Autre',
-          quantity: net, unit: p.unit || 'Flacon', updated_at: now, _needs_sync: 0,
+          farm_id: farmId, product_name: name, product_type: m?.product_type || 'Autre',
+          quantity: net, unit: m?.unit || 'Flacon', updated_at: now, _needs_sync: 0,
         });
       }
     }
@@ -1408,6 +1438,10 @@ const recalcInventoryForWrite = async (tableName: string, entity: any): Promise<
       break;
     case 'health_records':
       await recalculateHealthInventoryLocally(await farmIdForLot(entity.lot_id ?? entity.lot));
+      break;
+    case 'stock_adjustments':
+      if (entity.item_type === 'HEALTH') await recalculateHealthInventoryLocally(directFarm);
+      else await recalculateFeedInventoryLocally(directFarm);
       break;
     case 'feed_preparations': {
       const farm = directFarm ?? await farmIdForLot(entity.lot_id ?? entity.lot);

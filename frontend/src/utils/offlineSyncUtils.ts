@@ -27,6 +27,7 @@ export const ENDPOINT_TABLE_MAP: Record<string, string> = {
   'health-alerts': 'health_alerts',
   'activity-logs': 'activity_logs',
   'egg-conversions': 'egg_conversions',
+  'stock-adjustments': 'stock_adjustments',
 };
 
 export const ID_FIELD_TABLE_MAP: Record<string, string> = {

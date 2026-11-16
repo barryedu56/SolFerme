@@ -8,7 +8,7 @@ from .models import (
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
     HealthPurchase, HealthAlert, FeedPreparation, FeedPreparationIngredient,
     PreparedFeedInventory, Bonus, EmployeeRequest, LotExpense, EggConversion,
-    ContactMessage,
+    ContactMessage, StockAdjustment,
     compute_period_key, compute_period_label
 )
 
@@ -119,6 +119,66 @@ class _MockUsage:
         self.id = _id
 
 
+def _adjustment_moves(farm, item_type, name, skip_id=None):
+    """Ajustements de stock ACTIFS → (entrées, sorties) pour les balayages
+    chronologiques. Id 0 : jamais confondus avec l'`exclude_id` d'un achat/usage."""
+    ins, outs = [], []
+    for a in StockAdjustment.objects.filter(farm=farm, item_type=item_type, item_name=name, status='ACTIVE'):
+        if skip_id and a.id == skip_id:
+            continue
+        q = float(a.quantity_delta)
+        if q > 0:
+            ins.append(_MockUsage(a.date, q))
+        elif q < 0:
+            outs.append(_MockUsage(a.date, -q))
+    return ins, outs
+
+
+def _base_moves(farm, item_type, name):
+    """Achats (entrées) et consommations (sorties) d'un article, hors ajustements."""
+    if item_type == 'FEED':
+        purchases = list(FeedPurchase.objects.filter(farm=farm, feed_type=name, status='ACTIVE'))
+        usages = [
+            _MockUsage(pi.preparation.date, float(pi.quantity_used_kg), pi.id)
+            for pi in FeedPreparationIngredient.objects.filter(
+                preparation__farm=farm, material_name=name, preparation__status='ACTIVE'
+            ).select_related('preparation')
+        ]
+    else:
+        purchases = list(HealthPurchase.objects.filter(farm=farm, product_name=name, status='ACTIVE'))
+        usages = list(HealthRecord.objects.filter(lot__farm=farm, product_name=name, status='ACTIVE'))
+    return purchases, usages
+
+
+def validate_stock_adjustment(farm, item_type, name, date=None, delta=None, skip_id=None):
+    """Un ajustement (nouveau `date`/`delta`, ou annulation de `skip_id`) ne doit
+    pas créer ni aggraver un manque dans l'historique du stock."""
+    if farm is None:
+        return True, None
+    qty = (lambda x: x.quantity_kg) if item_type == 'FEED' else (lambda x: x.quantity)
+    purchases, usages = _base_moves(farm, item_type, name)
+    all_in, all_out = _adjustment_moves(farm, item_type, name)
+    baseline = _timeline(purchases + all_in, usages + all_out, qty, qty)
+    kept_in, kept_out = _adjustment_moves(farm, item_type, name, skip_id=skip_id)
+    if delta is not None and date is not None and float(delta) != 0:
+        if float(delta) > 0:
+            kept_in = kept_in + [_MockUsage(date, float(delta))]
+        else:
+            kept_out = kept_out + [_MockUsage(date, -float(delta))]
+    proposed = _timeline(purchases + kept_in, usages + kept_out, qty, qty)
+    found = _first_new_shortage(baseline, proposed)
+    if found:
+        it, stock = found
+        unite = 'kg' if item_type == 'FEED' else 'unités'
+        if item_type == 'HEALTH':
+            inv = HealthInventory.objects.filter(farm=farm, product_name=name).first()
+            if inv:
+                unite = inv.unit
+        return False, (f"Le {it['date'].strftime('%d/%m/%Y')}, le stock de '{name}' deviendrait négatif "
+                       f"({stock + it['qty']:.1f} {unite} disponibles, {it['qty']:.1f} retirés).")
+    return True, None
+
+
 def _farm_of(obj):
     """Résout la ferme depuis un lot, une ferme, ou un objet exposant .farm."""
     if obj is None:
@@ -171,7 +231,8 @@ def validate_inventory_integrity(farm_or_lot, item_type, name, exclude_id=None, 
         purchases = list(HealthPurchase.objects.filter(farm=farm, product_name=name, status='ACTIVE').order_by('date', 'id'))
         usages = list(HealthRecord.objects.filter(lot__farm=farm, product_name=name, status='ACTIVE').order_by('date', 'id'))
 
-    return _chronological_stock_sweep(farm, item_type, name, purchases, usages, exclude_id, mock_item, is_purchase)
+    adj_in, adj_out = _adjustment_moves(farm, item_type, name)
+    return _chronological_stock_sweep(farm, item_type, name, purchases + adj_in, usages + adj_out, exclude_id, mock_item, is_purchase)
 
 
 def validate_raw_material_integrity(farm, material_name, exclude_id=None, mock_item=None, is_purchase=True):
@@ -188,7 +249,8 @@ def validate_raw_material_integrity(farm, material_name, exclude_id=None, mock_i
         preparation__farm=farm, material_name=material_name, preparation__status='ACTIVE'
     ).select_related('preparation')
     usages = [_MockUsage(pi.preparation.date, float(pi.quantity_used_kg), pi.id) for pi in prep_ings]
-    return _chronological_stock_sweep(farm, 'FEED', material_name, purchases, usages, exclude_id, mock_item, is_purchase)
+    adj_in, adj_out = _adjustment_moves(farm, 'FEED', material_name)
+    return _chronological_stock_sweep(farm, 'FEED', material_name, purchases + adj_in, usages + adj_out, exclude_id, mock_item, is_purchase)
 
 
 def _chronological_stock_sweep(farm, item_type, name, purchases, usages, exclude_id, mock_item, is_purchase):
@@ -1179,3 +1241,33 @@ class ContactMessageSerializer(serializers.ModelSerializer):
         if len(v) > 5000:
             raise serializers.ValidationError("Votre message est trop long (5000 caractères maximum).")
         return v
+
+
+class StockAdjustmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StockAdjustment
+        fields = ['id', 'farm', 'item_type', 'item_name', 'quantity_delta', 'date', 'reason',
+                  'status', 'created_by', 'created_at', 'updated_at']
+        read_only_fields = ['status', 'created_by', 'created_at', 'updated_at']
+
+    def validate_farm(self, farm):
+        user = self.context['request'].user
+        if farm.owner_id != user.id:
+            raise serializers.ValidationError("Tu ne peux ajuster que le stock de tes propres fermes.")
+        return farm
+
+    def validate(self, data):
+        if self.instance is not None:
+            raise serializers.ValidationError("Un ajustement ne se modifie pas : annule-le et refais-en un.")
+        delta = data.get('quantity_delta')
+        if delta is None or float(delta) == 0:
+            raise serializers.ValidationError("La quantité de l'ajustement ne peut pas être nulle.")
+        name = (data.get('item_name') or '').strip()
+        if not name:
+            raise serializers.ValidationError("Indique l'article à ajuster.")
+        data['item_name'] = name
+        if float(delta) < 0:
+            ok, err = validate_stock_adjustment(data['farm'], data['item_type'], name, data['date'], delta)
+            if not ok:
+                raise serializers.ValidationError(err)
+        return data

@@ -62,3 +62,13 @@ class ContactMessageAdmin(admin.ModelAdmin):
     list_filter = ('is_handled', 'created_at')
     search_fields = ('name', 'email', 'subject', 'message')
     readonly_fields = ('name', 'email', 'subject', 'message', 'ip_address', 'created_at')
+
+
+from .models import StockAdjustment  # noqa: E402
+
+
+@admin.register(StockAdjustment)
+class StockAdjustmentAdmin(admin.ModelAdmin):
+    list_display = ('date', 'farm', 'item_type', 'item_name', 'quantity_delta', 'reason', 'status', 'created_by')
+    list_filter = ('item_type', 'status', 'farm')
+    search_fields = ('item_name', 'reason')

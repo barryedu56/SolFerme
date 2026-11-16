@@ -81,7 +81,7 @@ export const wipeAllLocalTables = async (): Promise<void> => {
       'reminders', 'tasks', 'attendances', 'payrolls',
       'feed_preparation_ingredients', 'feed_preparations',
       'prepared_feed_inventory', 'health_inventory', 'feed_inventory',
-      'health_purchases', 'feed_purchases',
+      'stock_adjustments', 'health_purchases', 'feed_purchases',
       'expenses', 'employees', 'health_records', 'feeds',
       'chicken_movements', 'sales', 'productions',
       'lot_expenses', 'lots', 'farms', 'users',

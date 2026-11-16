@@ -9,7 +9,7 @@ from .views import (
     EmployeeRequestViewSet, LotExpenseViewSet, EggConversionViewSet,
     UserInfoView, ChangePasswordView, LogoutView, CustomTokenObtainPairView,
     PasswordResetRequestView, PasswordResetConfirmView, ContactMessageView,
-    DeviceTokenView
+    DeviceTokenView, StockAdjustmentViewSet
 )
 from rest_framework_simplejwt.views import (
     TokenRefreshView,
@@ -44,6 +44,7 @@ router.register(r'bonuses', BonusViewSet, basename='bonus')
 router.register(r'employee-requests', EmployeeRequestViewSet, basename='employee-request')
 router.register(r'lot-expenses', LotExpenseViewSet, basename='lot-expense')
 router.register(r'egg-conversions', EggConversionViewSet, basename='egg-conversion')
+router.register(r'stock-adjustments', StockAdjustmentViewSet, basename='stock-adjustment')
 
 from .admin_views import (
     AdminStatsViewSet, AdminUserViewSet, AdminFarmViewSet,

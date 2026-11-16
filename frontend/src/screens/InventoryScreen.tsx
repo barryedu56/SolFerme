@@ -23,7 +23,8 @@ const getFeedIcon = (name: string) => FEED_ICONS[name] || 'package-variant';
 
 export const InventoryScreen = ({ navigation }: any) => {
   const { theme } = useTheme();
-  const { userFarms } = useAuth() as any;
+  const { userFarms, userRole } = useAuth() as any;
+  const isOwner = userRole === 'PROPRIETAIRE';
   const { t } = useTranslation();
   const { isDesktop, isTablet } = useBreakpoint();
   const cols = isDesktop ? 3 : isTablet ? 2 : 1;
@@ -184,11 +185,103 @@ export const InventoryScreen = ({ navigation }: any) => {
   const [qaBagCount, setQaBagCount] = useState('');
   const [qaBagSize, setQaBagSize] = useState('');
 
+  // ── Correction de stock (ajustement) ──
+  const [detailTab, setDetailTab] = useState<'restock' | 'adjust'>('restock');
+  const [adjCounted, setAdjCounted] = useState('');
+  const [adjReason, setAdjReason] = useState('Inventaire');
+  const [adjNote, setAdjNote] = useState('');
+  const [adjDate, setAdjDate] = useState(new Date().toISOString().split('T')[0]);
+  const [adjSaving, setAdjSaving] = useState(false);
+  const [adjHistory, setAdjHistory] = useState<any[]>([]);
+
+  const adjItemType = (kind?: DetailKind) => (kind === 'health' ? 'HEALTH' : 'FEED');
+  const adjItemName = (d: { kind: DetailKind; item: any }) => (d.kind === 'health' ? d.item.product_name : d.item.feed_type);
+  const adjCurrentQty = (d: { kind: DetailKind; item: any }) =>
+    parseFloat(d.kind === 'health' ? d.item.quantity : d.item.quantity_kg) || 0;
+
+  const loadAdjustments = async (d: { kind: DetailKind; item: any }) => {
+    const farmId = restockFarmId(d.item);
+    if (!farmId || d.kind === 'prepared') { setAdjHistory([]); return; }
+    try {
+      const res = await repositoryProvider.api.get<any>('/stock-adjustments/', {
+        params: { farm: farmId, item_type: adjItemType(d.kind), item_name: adjItemName(d) },
+      });
+      const list = Array.isArray(res.data) ? res.data : (res.data?.results || []);
+      setAdjHistory(
+        list
+          .filter((a: any) => a.item_name === adjItemName(d) && a.item_type === adjItemType(d.kind))
+          .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')) || (b.id - a.id))
+          .slice(0, 5)
+      );
+    } catch { setAdjHistory([]); }
+  };
+
   const openDetail = (kind: DetailKind, item: any) => {
     setQaQty(''); setQaPrice(''); setQaMode('total'); setQaSupplier('');
     setQaDate(new Date().toISOString().split('T')[0]);
     setQaBags(false); setQaBagCount(''); setQaBagSize('');
+    setDetailTab('restock');
+    setAdjCounted(''); setAdjReason('Inventaire'); setAdjNote('');
+    setAdjDate(new Date().toISOString().split('T')[0]);
+    setAdjHistory([]);
     setDetail({ kind, item });
+    if (kind !== 'prepared') loadAdjustments({ kind, item });
+  };
+
+  const adjDelta = detail && adjCounted.trim() !== ''
+    ? Math.round((parseNum(adjCounted) - adjCurrentQty(detail)) * 100) / 100
+    : null;
+
+  const submitAdjustment = async () => {
+    if (!detail || adjSaving || detail.kind === 'prepared') return;
+    const farmId = restockFarmId(detail.item);
+    if (!farmId) { toast.error(t('common.error'), 'Ferme introuvable pour ce produit.'); return; }
+    if (adjCounted.trim() === '' || parseNum(adjCounted) < 0) {
+      toast.error(t('common.error'), 'Indique la quantité réellement présente (0 ou plus).');
+      return;
+    }
+    if (!adjDelta) {
+      toast.info(t('common.info'), 'Le stock est déjà à cette quantité : rien à corriger.');
+      return;
+    }
+    setAdjSaving(true);
+    const reason = adjNote.trim() ? `${adjReason} — ${adjNote.trim()}` : adjReason;
+    try {
+      await repositoryProvider.api.post('/stock-adjustments/', {
+        farm: farmId,
+        item_type: adjItemType(detail.kind),
+        item_name: adjItemName(detail),
+        quantity_delta: adjDelta,
+        date: adjDate,
+        reason,
+      });
+      toast.success(t('common.success'), `Stock de « ${adjItemName(detail)} » corrigé (${adjDelta > 0 ? '+' : ''}${formatNumber(adjDelta)}).`);
+      setDetail(null);
+      fetchData();
+    } catch (e: any) {
+      toast.error(t('common.actionImpossible'), getErrorMessage(e, 'Échec de la correction du stock.'));
+    } finally {
+      setAdjSaving(false);
+    }
+  };
+
+  const cancelAdjustment = (adj: any) => {
+    const run = async () => {
+      try {
+        await repositoryProvider.api.delete(`/stock-adjustments/${adj.id}/`);
+        toast.success(t('common.success'), 'Correction annulée.');
+        setDetail(null);
+        fetchData();
+      } catch (e: any) {
+        toast.error(t('common.actionImpossible'), getErrorMessage(e, "Impossible d'annuler cette correction."));
+      }
+    };
+    const msg = `Annuler la correction de ${Number(adj.quantity_delta) > 0 ? '+' : ''}${formatNumber(Number(adj.quantity_delta))} du ${adj.date} ?`;
+    if (Platform.OS === 'web') { if (window.confirm(msg)) run(); return; }
+    Alert.alert('Annuler la correction', msg, [
+      { text: 'Non', style: 'cancel' },
+      { text: 'Annuler la correction', style: 'destructive', onPress: run },
+    ]);
   };
 
   const qaUnit = detail?.kind === 'feed' ? 'kg' : (detail?.item?.unit || 'unité');
@@ -401,6 +494,67 @@ export const InventoryScreen = ({ navigation }: any) => {
                       </>
                     ) : (
                       <>
+                        {isOwner && (
+                          <View style={[S.qaSegment, { marginBottom: space.md }]}>
+                            <Pressable style={[S.qaSegBtn, detailTab === 'restock' && S.qaSegBtnActive]} onPress={() => setDetailTab('restock')}>
+                              <Text style={[S.qaSegText, detailTab === 'restock' && S.qaSegTextActive]}>Réapprovisionner</Text>
+                            </Pressable>
+                            <Pressable style={[S.qaSegBtn, detailTab === 'adjust' && S.qaSegBtnActive]} onPress={() => setDetailTab('adjust')}>
+                              <Text style={[S.qaSegText, detailTab === 'adjust' && S.qaSegTextActive]}>Corriger le stock</Text>
+                            </Pressable>
+                          </View>
+                        )}
+                        {isOwner && detailTab === 'adjust' ? (
+                          <>
+                            <Text style={S.qaSectionLabel}>Corriger le stock</Text>
+                            <Text style={S.qaHint}>
+                              Saisis la quantité réellement présente (après comptage). L'écart est enregistré comme une correction datée, sans dépense ni achat.
+                            </Text>
+                            <Text style={S.qaLabel}>Quantité réelle ({u})</Text>
+                            <Input placeholder={formatNumber(q)} value={adjCounted} onChangeText={setAdjCounted} isNumeric />
+                            {adjDelta !== null && (
+                              <Text style={[S.qaCalc, { color: adjDelta < 0 ? theme.colors.danger : adjDelta > 0 ? '#2E7D32' : theme.colors.textSecondary }]}>
+                                {adjDelta === 0 ? 'Aucun écart' : `Écart : ${adjDelta > 0 ? '+' : ''}${formatNumber(adjDelta)} ${u}`}
+                              </Text>
+                            )}
+                            <Text style={S.qaLabel}>Motif</Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                              {['Inventaire', 'Perte / casse', 'Périmé', 'Stock de départ', 'Erreur de saisie', 'Autre'].map((r) => (
+                                <Chip key={r} label={r} active={adjReason === r} onPress={() => setAdjReason(r)} />
+                              ))}
+                            </View>
+                            <Text style={S.qaLabel}>Précision (optionnel)</Text>
+                            <Input placeholder="Ex. 2 flacons cassés au transport" value={adjNote} onChangeText={setAdjNote} />
+                            <DatePicker label="Date" value={adjDate} onChange={setAdjDate} />
+                            <Button title="Corriger le stock" onPress={submitAdjustment} loading={adjSaving} style={{ marginTop: space.sm, height: 52, borderRadius: radius.lg }} />
+
+                            {adjHistory.length > 0 && (
+                              <>
+                                <Text style={[S.qaSectionLabel, { marginTop: space.md }]}>Dernières corrections</Text>
+                                {adjHistory.map((a: any) => {
+                                  const d = Number(a.quantity_delta);
+                                  const cancelled = a.status === 'ANNULEE';
+                                  return (
+                                    <View key={a.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, gap: 8 }}>
+                                      <View style={{ flex: 1, minWidth: 0 }}>
+                                        <Text style={{ fontWeight: '700', color: cancelled ? theme.colors.textSecondary : (d < 0 ? theme.colors.danger : '#2E7D32'), textDecorationLine: cancelled ? 'line-through' : 'none' }}>
+                                          {d > 0 ? '+' : ''}{formatNumber(d)} {u}
+                                        </Text>
+                                        <Text style={S.qaHint} numberOfLines={2}>{a.date}{a.reason ? ` · ${a.reason}` : ''}{cancelled ? ' · annulée' : ''}</Text>
+                                      </View>
+                                      {!cancelled && (
+                                        <Pressable onPress={() => cancelAdjustment(a)} hitSlop={8} style={{ padding: 4 }}>
+                                          <Text style={{ color: theme.colors.danger, fontWeight: '700', fontSize: 12.5 }}>Annuler</Text>
+                                        </Pressable>
+                                      )}
+                                    </View>
+                                  );
+                                })}
+                              </>
+                            )}
+                          </>
+                        ) : (
+                      <>
                         <Text style={S.qaSectionLabel}>Réapprovisionner</Text>
 
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
@@ -454,6 +608,8 @@ export const InventoryScreen = ({ navigation }: any) => {
 
                         <Button title="Ajouter au stock" onPress={submitRestock} loading={qaSaving} style={{ marginTop: space.sm, height: 52, borderRadius: radius.lg }} />
                         <Text style={S.qaHint}>Le stock entre dans le stock général de la ferme. Pour imputer le coût à un lot, utilisez le « Bon d'appro ».</Text>
+                      </>
+                        )}
                       </>
                     )}
                   </>

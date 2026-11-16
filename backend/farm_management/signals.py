@@ -8,8 +8,15 @@ from .models import (
     Sale, Feed, HealthRecord, ChickenMovement, Employee,
     Expense, FeedInventory, HealthInventory, FeedPurchase,
     HealthPurchase, Payroll, Lot, HealthAlert, PreparedFeedInventory,
-    FeedPreparation, FeedPreparationIngredient, Reminder, Bonus
+    FeedPreparation, FeedPreparationIngredient, Reminder, Bonus, StockAdjustment
 )
+
+
+def _adjustments_total(farm, item_type, name):
+    """Somme signée des ajustements de stock ACTIFS (voir StockAdjustment)."""
+    return StockAdjustment.objects.filter(
+        farm=farm, item_type=item_type, item_name=name, status='ACTIVE'
+    ).aggregate(Sum('quantity_delta'))['quantity_delta__sum'] or 0
 
 # --- HELPERS DE RECALCUL GLOBAL ---
 
@@ -59,8 +66,10 @@ def recalculate_feed_inventory(farm, feed_type):
         preparation__farm=farm, material_name=feed_type, preparation__status='ACTIVE'
     ).aggregate(Sum('quantity_used_kg'))['quantity_used_kg__sum'] or 0
 
+    adjusted = _adjustments_total(farm, 'FEED', feed_type)
+
     inventory, _ = FeedInventory.objects.get_or_create(farm=farm, feed_type=feed_type)
-    inventory.quantity_kg = max(0, float(total_purchased) - float(total_used_in_preparations))
+    inventory.quantity_kg = max(0, float(total_purchased) - float(total_used_in_preparations) + float(adjusted))
     inventory.save()
 
 def _lots_with_reserve(farm, feed_name):
@@ -127,9 +136,13 @@ def recalculate_health_inventory(farm, product_name):
     purchase_info = HealthPurchase.objects.filter(
         farm=farm, product_name=product_name, status='ACTIVE'
     ).order_by('-date').first()
+    adjusted = _adjustments_total(farm, 'HEALTH', product_name)
+    has_adjustments = StockAdjustment.objects.filter(
+        farm=farm, item_type='HEALTH', item_name=product_name, status='ACTIVE'
+    ).exists()
 
-    if not purchase_info:
-        # Si plus d'achats actifs, on peut mettre le stock à 0
+    if not purchase_info and not has_adjustments:
+        # Si plus d'achats actifs (ni d'ajustement), on peut mettre le stock à 0
         HealthInventory.objects.filter(farm=farm, product_name=product_name).update(quantity=0)
         return
 
@@ -142,12 +155,21 @@ def recalculate_health_inventory(farm, product_name):
     ).aggregate(Sum('quantity'))['quantity__sum'] or 0
 
     inventory, _ = HealthInventory.objects.get_or_create(farm=farm, product_name=product_name)
-    inventory.quantity = max(0, float(total_purchased) - float(total_consumed))
-    inventory.product_type = purchase_info.product_type
-    inventory.unit = purchase_info.unit
+    inventory.quantity = max(0, float(total_purchased) - float(total_consumed) + float(adjusted))
+    if purchase_info:
+        inventory.product_type = purchase_info.product_type
+        inventory.unit = purchase_info.unit
     inventory.save()
 
 # --- RÉCEPTEURS (SIGNALS) ---
+
+@receiver(post_save, sender=StockAdjustment)
+@receiver(post_delete, sender=StockAdjustment)
+def handle_stock_adjustment_change(sender, instance, **kwargs):
+    if instance.item_type == 'FEED':
+        recalculate_feed_inventory(instance.farm, instance.item_name)
+    elif instance.item_type == 'HEALTH':
+        recalculate_health_inventory(instance.farm, instance.item_name)
 
 @receiver(post_save, sender=Sale)
 @receiver(post_delete, sender=Sale)

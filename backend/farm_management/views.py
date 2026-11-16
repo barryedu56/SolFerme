@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.decorators import action
 from rest_framework.views import APIView
 from .models import (
+    StockAdjustment,
     User, Farm, FarmUser, Lot, Production, Sale, SalePayment, Feed, HealthRecord,
     ChickenMovement, Employee, Expense, Reminder, Payroll, Attendance,
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
@@ -16,6 +17,7 @@ from .models import (
     EmployeeRequest, PasswordResetCode, LotExpense, EggConversion, SyncIdempotencyKey
 )
 from .serializers import (
+    StockAdjustmentSerializer, validate_stock_adjustment,
     UserSerializer, FarmSerializer, FarmUserSerializer, LotSerializer,
     ProductionSerializer, SaleSerializer, SalePaymentSerializer, FeedSerializer, HealthRecordSerializer,
     ChickenMovementSerializer, EmployeeSerializer, ExpenseSerializer,
@@ -3197,4 +3199,62 @@ class FeedPreparationViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
                 related_id=instance.id,
                 description=desc
             )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+
+class StockAdjustmentViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
+    """Ajustements de stock (matières premières, produits de santé).
+    Création et annulation seulement : un ajustement ne se modifie pas."""
+    serializer_class = StockAdjustmentSerializer
+    http_method_names = ['get', 'post', 'delete', 'head', 'options']
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [permissions.IsAuthenticated()]
+        return [permissions.IsAuthenticated(), IsProprietaire()]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role == 'PROPRIETAIRE':
+            qs = StockAdjustment.objects.filter(farm__owner=user)
+        else:
+            qs = StockAdjustment.objects.filter(farm__employees__user=user).distinct()
+        params = self.request.query_params
+        if params.get('farm'):
+            qs = qs.filter(farm_id=params['farm'])
+        if params.get('item_type'):
+            qs = qs.filter(item_type=params['item_type'])
+        if params.get('item_name'):
+            qs = qs.filter(item_name=params['item_name'])
+        return qs
+
+    @staticmethod
+    def _module(instance):
+        return 'Santé' if instance.item_type == 'HEALTH' else 'Alimentation'
+
+    def perform_create(self, serializer):
+        instance = serializer.save(created_by=self.request.user)
+        sign = '+' if instance.quantity_delta > 0 else ''
+        motif = f" ({instance.reason})" if instance.reason else ''
+        ActivityLog.objects.create(
+            user=self.request.user, farm=instance.farm, action="Ajustement Stock",
+            module=self._module(instance), related_id=instance.id,
+            description=f"Stock {instance.item_name} ajusté : {sign}{instance.quantity_delta}{motif}",
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.status == 'ANNULEE':
+            return Response({"detail": "Cet ajustement est déjà annulé."}, status=status.HTTP_400_BAD_REQUEST)
+        ok, err = validate_stock_adjustment(instance.farm, instance.item_type, instance.item_name, skip_id=instance.id)
+        if not ok:
+            return Response({"detail": f"Impossible d'annuler cet ajustement : {err}"}, status=status.HTTP_400_BAD_REQUEST)
+        instance.status = 'ANNULEE'
+        instance.save()
+        ActivityLog.objects.create(
+            user=request.user, farm=instance.farm, action="Ajustement Annulé",
+            module=self._module(instance), related_id=instance.id,
+            description=f"Ajustement de {instance.quantity_delta} sur {instance.item_name} annulé",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
