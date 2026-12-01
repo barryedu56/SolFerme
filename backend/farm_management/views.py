@@ -640,6 +640,19 @@ class LotViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
 
         return queryset
 
+    @action(detail=True, methods=['get'], url_path='daily')
+    def daily(self, request, pk=None):
+        """Fiche « Ma journée » : ?date=AAAA-MM-JJ (aujourd'hui par défaut).
+        Lecture seule ; l'analyse ne touche pas la Finance."""
+        from .daily import build_daily_sheet
+        lot = self.get_object()
+        raw = request.query_params.get('date')
+        try:
+            day = _date_cls.fromisoformat(raw) if raw else timezone.localdate()
+        except ValueError:
+            return Response({'detail': 'Date invalide (format AAAA-MM-JJ).'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(build_daily_sheet(lot, day, include_money=request.user.role == 'PROPRIETAIRE'))
+
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
 
