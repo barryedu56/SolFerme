@@ -188,6 +188,81 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
     catch (e: any) { notify('Erreur', getErrorMessage(e, "Impossible d'arrêter le plan.")); }
   });
 
+  // ── Plans automatiques : modifier / pause / reprise (production et distribution) ──
+  const [editKey, setEditKey] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const planUrl = (kind: 'feed' | 'prod', id: number) => (kind === 'feed' ? `/feed-plans/${id}/` : `/production-plans/${id}/`);
+  const patchPlan = async (kind: 'feed' | 'prod', id: number, body: any, okMsg: string) => {
+    setBusy(true);
+    try {
+      await repositoryProvider.api.patch(planUrl(kind, id), body);
+      toast.success(okMsg, '');
+      setEditKey(null);
+      load(day);
+    } catch (e: any) {
+      notify('Modification refusée', getErrorMessage(e, 'Impossible de modifier (une connexion Internet est nécessaire).'));
+    } finally { setBusy(false); }
+  };
+  const togglePause = (kind: 'feed' | 'prod', p: any) => {
+    const pausing = p.status === 'ACTIVE';
+    patchPlan(kind, p.id, { status: pausing ? 'PAUSED' : 'ACTIVE' },
+      pausing ? 'En pause : plus rien d\'automatique' : 'Repris (les jours de pause ne sont pas rattrapés)');
+  };
+  const saveQty = (kind: 'feed' | 'prod', p: any) => {
+    const v = num(editValue);
+    if (!(v > 0)) { toast.error('Quantité invalide', 'Indique un nombre supérieur à 0.'); return; }
+    patchPlan(kind, p.id, kind === 'feed' ? { daily_qty_kg: v } : { daily_casiers: v }, 'Quantité modifiée (à partir du prochain enregistrement)');
+  };
+
+  // ── Production automatique ──
+  const [prodOpen, setProdOpen] = useState(false);
+  const [prQty, setPrQty] = useState('');
+  const [prStart, setPrStart] = useState(today);
+  const createProdPlan = async () => {
+    if (!(num(prQty) > 0)) { toast.error('Plan incomplet', 'Indique le nombre de casiers par jour.'); return; }
+    setBusy(true);
+    try {
+      await repositoryProvider.api.post('/production-plans/', { lot: lotId, daily_casiers: num(prQty), start_date: prStart });
+      toast.success('Production automatique', `${formatNumber(num(prQty))} casiers enregistrés chaque jour.`);
+      setProdOpen(false); setPrQty('');
+      load(day);
+    } catch (e: any) {
+      notify('Plan refusé', getErrorMessage(e, 'Impossible de créer le plan (une connexion Internet est nécessaire).'));
+    } finally { setBusy(false); }
+  };
+  const stopProdPlan = (p: any) => confirm('Arrêter la production automatique ?', 'Plus aucun enregistrement automatique. Les productions déjà enregistrées restent (modifiables).', async () => {
+    try { await repositoryProvider.api.delete(`/production-plans/${p.id}/`); toast.success('Production automatique arrêtée', ''); load(day); }
+    catch (e: any) { notify('Erreur', getErrorMessage(e, "Impossible d'arrêter le plan.")); }
+  });
+
+  // Boutons communs d'un plan automatique (propriétaire)
+  const PlanControls = ({ kind, p, unit }: { kind: 'feed' | 'prod'; p: any; unit: string }) => {
+    const key = `${kind}-${p.id}`;
+    if (!isOwner) return null;
+    if (editKey === key) {
+      return (
+        <View style={[S.twoCols, { alignItems: 'center', marginTop: 4 }]}>
+          <View style={{ flex: 1 }}><Input placeholder={unit} value={editValue} onChangeText={setEditValue} isNumeric /></View>
+          <Pressable onPress={() => saveQty(kind, p)}><Text style={S.addLink}>Enregistrer</Text></Pressable>
+          <Pressable onPress={() => setEditKey(null)}><Text style={S.cancelLink}>Annuler</Text></Pressable>
+        </View>
+      );
+    }
+    return (
+      <View style={{ flexDirection: 'row', gap: space.md, marginTop: 2 }}>
+        <Pressable onPress={() => { setEditKey(key); setEditValue(String(kind === 'feed' ? p.daily_qty_kg : p.daily_casiers)); }}>
+          <Text style={S.addLink}>Modifier</Text>
+        </Pressable>
+        <Pressable onPress={() => togglePause(kind, p)} disabled={busy}>
+          <Text style={[S.addLink, { color: p.status === 'ACTIVE' ? '#F57C00' : '#2E7D32' }]}>{p.status === 'ACTIVE' ? 'Pause' : 'Reprendre'}</Text>
+        </Pressable>
+        <Pressable onPress={() => (kind === 'feed' ? stopPlan(p) : stopProdPlan(p))}>
+          <Text style={[S.addLink, { color: theme.colors.danger }]}>Arrêter</Text>
+        </Pressable>
+      </View>
+    );
+  };
+
   // ── Charge journalière ──
   const createCharge = async () => {
     if (!cDesc.trim() || !(num(cAmount) > 0)) { toast.error('Charge incomplète', 'Indique une description et un montant par jour.'); return; }
@@ -246,6 +321,7 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
         </Pressable>
         <View style={{ flex: 1, alignItems: 'center' }}>
           <Text style={S.dayText}>{day === today ? "Aujourd'hui" : frDate(day)}</Text>
+          {d?.production?.auto && <Text style={S.todayLink}>Production enregistrée automatiquement</Text>}
           {day !== today && (
             <Pressable onPress={() => setDay(today)}><Text style={S.todayLink}>Revenir à aujourd'hui</Text></Pressable>
           )}
@@ -379,17 +455,44 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
           {/* ── Automatique ── */}
           <SectionHeader title="Automatique" icon="robot-outline" />
           <Card style={S.card}>
+            <Text style={S.cardTitle}>Production automatique</Text>
+            {(d.production_plans || []).length === 0 && (
+              <Text style={S.hint}>Aucune. Enregistre tout seul les casiers ramassés chaque jour (ex. 17,5 par jour : 17 puis 18, la moyenne reste juste). Modifiable quand la ponte change.</Text>
+            )}
+            {(d.production_plans || []).map((p: any) => (
+              <View key={`prod${p.id}`} style={S.autoItem}>
+                <Row left={`${formatNumber(p.daily_casiers)} casiers/jour`} badge={p.status === 'PAUSED' ? 'En pause' : 'Actif'}
+                     sub={`Depuis le ${frDate(String(p.start_date))}${p.end_date ? ` · jusqu'au ${frDate(String(p.end_date))}` : ''}`} />
+                <PlanControls kind="prod" p={p} unit="casiers/jour" />
+              </View>
+            ))}
+            {isOwner && (d.production_plans || []).length === 0 && !prodOpen && (
+              <Pressable onPress={() => setProdOpen(true)}><Text style={S.addLink}>+ Production automatique</Text></Pressable>
+            )}
+            {isOwner && prodOpen && (
+              <View style={S.form}>
+                <Text style={S.label}>Casiers par jour</Text>
+                <Input placeholder="17,5" value={prQty} onChangeText={setPrQty} isNumeric />
+                <DatePicker label="À partir du" value={prStart} onChange={setPrStart} />
+                <Button title="Activer" onPress={createProdPlan} loading={busy} style={S.mainBtn} />
+                <Pressable onPress={() => setProdOpen(false)}><Text style={S.cancelLink}>Annuler</Text></Pressable>
+                <Text style={S.hint}>Chaque production automatique reste modifiable (écran Production) si le ramassage réel diffère.</Text>
+              </View>
+            )}
+
+            <View style={S.divider} />
             <Text style={S.cardTitle}>Distribution automatique</Text>
             {d.plans.length === 0 && <Text style={S.hint}>Aucun plan. Un plan distribue chaque jour la même quantité et retire du stock tout seul.</Text>}
             {d.plans.map((p: any) => (
               <View key={p.id} style={S.autoItem}>
-                <Row left={`${formatNumber(p.daily_qty_kg)} kg/jour · ${p.feed_name}`} badge={(p.times || '').split(',').filter(Boolean).join(' · ')}
+                <Row left={`${formatNumber(p.daily_qty_kg)} kg/jour · ${p.feed_name}`}
+                     badge={p.status === 'PAUSED' ? 'En pause' : (p.times || '').split(',').filter(Boolean).join(' · ')}
                      sub={`Stock : ${formatNumber(p.stock_kg)} kg${p.days_left !== null ? ` — environ ${p.days_left} jour(s)` : ''}${p.end_date ? ` · jusqu'au ${frDate(String(p.end_date))}` : ''}`} />
                 {!!p.last_message && <Text style={[S.hint, { color: theme.colors.danger }]}>{p.last_message}</Text>}
                 {p.days_left !== null && p.days_left <= 2 && !p.last_message && (
                   <Text style={[S.hint, { color: '#F57C00' }]}>Stock bientôt épuisé : prépare un nouveau mélange.</Text>
                 )}
-                {isOwner && <Pressable onPress={() => stopPlan(p)}><Text style={S.stopLink}>Arrêter</Text></Pressable>}
+                <PlanControls kind="feed" p={p} unit="kg/jour" />
               </View>
             ))}
             {isOwner && !planOpen && (
