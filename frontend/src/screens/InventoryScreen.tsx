@@ -176,6 +176,7 @@ export const InventoryScreen = ({ navigation }: any) => {
   const [detail, setDetail] = useState<{ kind: DetailKind; item: any } | null>(null);
   const [qaQty, setQaQty] = useState('');
   const [qaPrice, setQaPrice] = useState('');
+  const [qaFees, setQaFees] = useState('');
   const [qaMode, setQaMode] = useState<'total' | 'unit'>('total');
   const [qaSupplier, setQaSupplier] = useState('');
   const [qaDate, setQaDate] = useState(new Date().toISOString().split('T')[0]);
@@ -217,7 +218,7 @@ export const InventoryScreen = ({ navigation }: any) => {
   };
 
   const openDetail = (kind: DetailKind, item: any) => {
-    setQaQty(''); setQaPrice(''); setQaMode('total'); setQaSupplier('');
+    setQaQty(''); setQaPrice(''); setQaFees(''); setQaMode('total'); setQaSupplier('');
     setQaDate(new Date().toISOString().split('T')[0]);
     setQaBags(false); setQaBagCount(''); setQaBagSize('');
     setDetailTab('restock');
@@ -303,7 +304,9 @@ export const InventoryScreen = ({ navigation }: any) => {
       lot: null,
       date: qaDate,
       supplier: qaSupplier || undefined,
-      total_price: Math.round(qaComputedTotal * 100) / 100,
+      // Frais (aliment uniquement) inclus dans le total payé.
+      total_price: Math.round((qaComputedTotal + (isFeed ? parseNum(qaFees) : 0)) * 100) / 100,
+      ...(isFeed ? { fees: Math.round(parseNum(qaFees) * 100) / 100 } : {}),
       unit_price: qaMode === 'unit' ? Math.round(parseNum(qaPrice) * 100) / 100 : null,
       ...(isFeed
         ? { feed_type: detail.item.feed_type, quantity_kg: qaEffectiveQty }
@@ -600,6 +603,18 @@ export const InventoryScreen = ({ navigation }: any) => {
                         </View>
                         {qaMode === 'unit' && (
                           <Text style={S.qaCalc}>Total : {qaComputedTotal.toLocaleString('fr-FR')} GNF</Text>
+                        )}
+
+                        {detail.kind === 'feed' && (
+                          <>
+                            <Text style={S.qaLabel}>Frais : transport, manutention… (facultatif)</Text>
+                            <Input placeholder="0" value={qaFees} onChangeText={setQaFees} isNumeric />
+                            {parseNum(qaFees) > 0 && qaEffectiveQty > 0 && (
+                              <Text style={S.qaCalc}>
+                                Total payé : {Math.round(qaComputedTotal + parseNum(qaFees)).toLocaleString('fr-FR')} GNF · coût réel {Math.round((qaComputedTotal + parseNum(qaFees)) / qaEffectiveQty).toLocaleString('fr-FR')} GNF/kg
+                              </Text>
+                            )}
+                          </>
                         )}
 
                         <Text style={S.qaLabel}>Fournisseur (optionnel)</Text>

@@ -43,6 +43,9 @@ export const ApproScreen = ({ route, navigation }: any) => {
   const [selectedFarmId, setSelectedFarmId] = useState<number | null>(initialFarmId || null);
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [supplier, setSupplier] = useState('');
+  // Frais du bon (transport, manutention…) — aliment uniquement, facultatifs,
+  // répartis au poids entre les lignes et INCLUS dans le total payé de chacune.
+  const [bonFees, setBonFees] = useState('');
   const [lotImput, setLotImput] = useState<number | null>(null); // null = ferme entière
   const [priceMode, setPriceMode] = useState<'total' | 'unit'>('total');
   const [lines, setLines] = useState<Line[]>([
@@ -137,10 +140,23 @@ export const ApproScreen = ({ route, navigation }: any) => {
     const endpoint = isFeed ? '/feed-purchases/' : '/health-purchases/';
     const failures: { name: string; msg: string }[] = [];
 
+    // Répartition des frais au poids (le dernier prend l'arrondi restant).
+    const feesTotal = isFeed ? Math.round(num(bonFees) * 100) / 100 : 0;
+    const totalKg = ready.reduce((sum, l) => sum + num(l.quantity), 0);
+    let feesLeft = feesTotal;
+    const feeShares = ready.map((l, idx) => {
+      if (feesTotal <= 0 || totalKg <= 0) return 0;
+      if (idx === ready.length - 1) return Math.round(feesLeft * 100) / 100;
+      const share = Math.round((feesTotal * num(l.quantity) / totalKg) * 100) / 100;
+      feesLeft -= share;
+      return share;
+    });
+
     for (let i = 0; i < ready.length; i++) {
       const l = ready[i];
       const existing = existingProducts.find((p: any) => (isFeed ? p.feed_type : p.product_name) === l.name);
-      const total = Math.round(lineTotal(l) * 100) / 100;
+      const lineFees = feeShares[i];
+      const total = Math.round((lineTotal(l) + lineFees) * 100) / 100;
       const unitPrice = priceMode === 'unit' ? Math.round(num(l.price) * 100) / 100 : null;
       const payload: any = {
         farm: selectedFarmId,
@@ -150,7 +166,7 @@ export const ApproScreen = ({ route, navigation }: any) => {
         total_price: total,
         unit_price: unitPrice,
         ...(isFeed
-          ? { feed_type: l.name, quantity_kg: num(l.quantity) }
+          ? { feed_type: l.name, quantity_kg: num(l.quantity), fees: lineFees }
           : {
               product_name: l.name,
               quantity: num(l.quantity),
@@ -223,6 +239,14 @@ export const ApproScreen = ({ route, navigation }: any) => {
               <Text style={styles.label}>Fournisseur (optionnel)</Text>
               <Input placeholder="Nom du fournisseur" value={supplier} onChangeText={setSupplier} />
             </View>
+
+            {isFeed && (
+              <View style={styles.group}>
+                <Text style={styles.label}>Frais du bon : transport, manutention… (facultatif)</Text>
+                <Input placeholder="0" value={bonFees} onChangeText={setBonFees} isNumeric />
+                <Text style={styles.hint}>Répartis au poids entre les produits et ajoutés à leur prix : le coût au kg de chaque matière devient le coût réel.</Text>
+              </View>
+            )}
 
             <View style={styles.group}>
               <Text style={styles.label}>Imputer le coût à</Text>
@@ -310,7 +334,7 @@ export const ApproScreen = ({ route, navigation }: any) => {
 
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>Total approvisionnement</Text>
-            <Text style={styles.totalValue}>{bonTotal.toLocaleString('fr-FR')} GNF</Text>
+            <Text style={styles.totalValue}>{(bonTotal + (isFeed ? num(bonFees) : 0)).toLocaleString('fr-FR')} GNF</Text>
           </View>
 
           <Button

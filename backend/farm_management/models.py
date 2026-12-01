@@ -279,6 +279,16 @@ class FeedPreparation(models.Model):
     status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
+    # Frais de préparation PAYÉS (machine, fret…) : dépense réelle → Finance.
+    extra_cost = models.DecimalField(max_digits=15, decimal_places=2, default=0)
+    expense = models.OneToOneField(Expense, on_delete=models.SET_NULL, null=True, blank=True, related_name='feed_preparation_origin')
+    # ── Coût calculé (ANALYSE, sans effet sur la Finance) — voir costing.py ──
+    # ingrédients pris au stock × coût moyen au kg (frais d'achat compris).
+    ingredients_cost = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
+    total_cost = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
+    cost_per_kg = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    # False si une matière n'a aucun prix d'achat connu (ex. stock de départ).
+    cost_complete = models.BooleanField(default=True)
 
     def __str__(self):
         return f"Préparation {self.feed_name} - {self.quantity_produced_kg}kg le {self.date} ({self.status})"
@@ -311,6 +321,10 @@ class FeedPurchase(models.Model):
     # « prix par unité ». Purement informatif : total_price reste la source de
     # vérité pour la finance. Null = l'achat a été saisi en « prix total ».
     unit_price = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
+    # Frais annexes (transport, manutention…) DÉJÀ INCLUS dans total_price.
+    # Informatif : total_price reste le montant payé (une seule dépense en
+    # Finance) et le coût au kg d'une matière = total_price / quantity_kg.
+    fees = models.DecimalField(max_digits=15, decimal_places=2, default=0)
     supplier = models.CharField(max_length=255, blank=True, null=True)
     status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)

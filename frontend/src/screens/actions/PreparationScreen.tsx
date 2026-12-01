@@ -12,6 +12,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { getErrorMessage } from '../../utils/errors';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { toast } from '../../utils/toast';
+import { formatNumber } from '../../utils/formatters';
 
 // RNW ne rend pas les Alert de manière fiable → toast sur web, Alert sur natif.
 const notify = (title: string, msg: string, kind: 'error' | 'success' = 'error') => {
@@ -58,6 +59,12 @@ export const PreparationScreen = ({ route, navigation }: any) => {
       : [{ material_name: '', quantity_used_kg: '' }]
   );
   const [loading, setLoading] = useState(false);
+  // Frais de préparation PAYÉS (machine, fret…) : facultatifs, deviennent une
+  // dépense en Finance et entrent dans le coût du mélange.
+  const [extraCost, setExtraCost] = useState(
+    item?.extra_cost && parseFloat(item.extra_cost) > 0 ? String(item.extra_cost) : ''
+  );
+  const [purchases, setPurchases] = useState<any[]>([]);
   const [rawMaterials, setRawMaterials] = useState<any[]>([]);
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [currentIngredientIndex, setCurrentIngredientIndex] = useState<number | null>(null);
@@ -80,10 +87,42 @@ export const PreparationScreen = ({ route, navigation }: any) => {
       if (farmId) params.farm = farmId;
       const response = await repositoryProvider.api.get<any[]>('/feed-inventory/', { params });
       setRawMaterials(Array.isArray(response.data) ? response.data : (response.data as any)?.results || []);
+      // Achats de la ferme → coût moyen au kg de chaque matière (estimation affichée)
+      const pr = await repositoryProvider.api.get<any[]>('/feed-purchases/', { params }).catch(() => ({ data: [] as any[] }));
+      setPurchases(Array.isArray(pr.data) ? pr.data : (pr.data as any)?.results || []);
     } catch (e) {
       console.error("Error fetching raw materials", e);
     }
   };
+
+  // Coût moyen au kg (frais d'achat compris) — même méthode que le serveur :
+  // achats actifs jusqu'à la date du mélange, sinon tous les achats.
+  const unitCostOf = (material: string): number | null => {
+    const all = purchases.filter((p: any) => p.feed_type === material && p.status !== 'ANNULEE'
+      && (!farmId || Number(p.farm ?? p.farm_id) === Number(farmId)));
+    const scoped = all.filter((p: any) => !date || String(p.date) <= String(date));
+    const pick = scoped.length ? scoped : all;
+    const kg = pick.reduce((s: number, p: any) => s + (parseFloat(p.quantity_kg) || 0), 0);
+    if (!(kg > 0)) return null;
+    return pick.reduce((s: number, p: any) => s + (parseFloat(p.total_price) || 0), 0) / kg;
+  };
+
+  const estimate = useMemo(() => {
+    let ingredientsCost = 0;
+    const missing: string[] = [];
+    for (const ing of ingredients) {
+      const q = parseFloat((ing.quantity_used_kg || '').toString().replace(',', '.')) || 0;
+      if (!ing.material_name || !(q > 0)) continue;
+      const u = unitCostOf(ing.material_name);
+      if (u === null) missing.push(ing.material_name);
+      else ingredientsCost += u * q;
+    }
+    const extra = parseFloat((extraCost || '').toString().replace(/\s/g, '').replace(',', '.')) || 0;
+    const total = ingredientsCost + extra;
+    const qty = parseFloat((totalQuantity || '').toString().replace(',', '.')) || 0;
+    return { ingredientsCost, extra, total, perKg: qty > 0 ? total / qty : 0, missing };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ingredients, extraCost, totalQuantity, purchases, date, farmId]);
 
   const addIngredient = () => {
     setIngredients([...ingredients, { material_name: '', quantity_used_kg: '' }]);
@@ -167,6 +206,7 @@ export const PreparationScreen = ({ route, navigation }: any) => {
       feed_name: feedName,
       quantity_produced_kg: parseFloat(totalQuantity),
       date,
+      extra_cost: Math.round((parseFloat((extraCost || '').toString().replace(/\s/g, '').replace(',', '.')) || 0) * 100) / 100,
       ingredients: ingredients.map(i => ({
         material_name: i.material_name,
         quantity_used_kg: parseFloat(i.quantity_used_kg)
@@ -297,6 +337,33 @@ export const PreparationScreen = ({ route, navigation }: any) => {
               </View>
             </Card>
           ))}
+
+          <Card style={styles.infoCard}>
+            <Text style={{ fontWeight: '700', color: theme.colors.text, marginBottom: 6 }}>Frais de préparation payés : machine, fret… (facultatif)</Text>
+            <Input placeholder="0" value={extraCost} onChangeText={setExtraCost} isNumeric />
+            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 4 }}>
+              Montant réellement payé : il est enregistré comme dépense dans la Finance.
+            </Text>
+
+            <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border }}>
+              <Text style={{ fontWeight: '800', color: theme.colors.text, marginBottom: 6 }}>Coût estimé du mélange</Text>
+              <Text style={{ color: theme.colors.textSecondary }}>Ingrédients pris au stock : {formatNumber(Math.round(estimate.ingredientsCost))} GNF</Text>
+              {estimate.extra > 0 && (
+                <Text style={{ color: theme.colors.textSecondary }}>Frais de préparation : {formatNumber(Math.round(estimate.extra))} GNF</Text>
+              )}
+              <Text style={{ fontWeight: '700', color: theme.colors.text, marginTop: 4 }}>
+                Total : {formatNumber(Math.round(estimate.total))} GNF{estimate.perKg > 0 ? `  ·  ${formatNumber(Math.round(estimate.perKg))} GNF/kg` : ''}
+              </Text>
+              {estimate.missing.length > 0 && (
+                <Text style={{ fontSize: 12, color: '#F57C00', marginTop: 4 }}>
+                  Prix inconnu (aucun achat enregistré) : {estimate.missing.join(', ')}. Le coût sera incomplet.
+                </Text>
+              )}
+              <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 4 }}>
+                Coût moyen au kg de chaque matière, frais d'achat compris. Analyse uniquement : n'ajoute rien à la Finance.
+              </Text>
+            </View>
+          </Card>
 
           <Button
             title={isEdit ? t('common.update') : t('feed.submitPreparation')}

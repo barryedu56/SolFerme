@@ -24,7 +24,14 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
   const [feedType, setFeedType] = useState(item?.feed_type || '');
   const [quantity, setQuantity] = useState(item?.quantity_kg?.toString() || '');
   const [bags, setBags] = useState(item?.bags_count?.toString() || '');
-  const [cost, setCost] = useState(item?.total_price?.toString() || item?.cost?.toString() || '');
+  // En édition d'un achat, total_price inclut les frais : on ré-affiche le prix
+  // de la marchandise seule (total − frais) dans le champ « Prix total ».
+  const [cost, setCost] = useState(
+    item?.total_price != null
+      ? String(Math.round((parseFloat(item.total_price) - (parseFloat(item?.fees) || 0)) * 100) / 100)
+      : (item?.cost?.toString() || '')
+  );
+  const [fees, setFees] = useState(item?.fees && parseFloat(item.fees) > 0 ? String(item.fees) : '');
   const [priceMode, setPriceMode] = useState<'total' | 'unit'>(item?.unit_price ? 'unit' : 'total');
   const [unitPrice, setUnitPrice] = useState(item?.unit_price?.toString() || '');
   const [supplier, setSupplier] = useState(item?.supplier || '');  // Correction: champ supplier ajouté pour achat
@@ -163,6 +170,10 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
   const computedPurchaseTotal = (parseFloat((quantity || '').toString().replace(',', '.')) || 0)
     * (parseFloat((unitPrice || '').toString().replace(',', '.')) || 0);
   const effectivePurchaseTotal = priceMode === 'unit' ? computedPurchaseTotal : (parseFloat((cost || '').toString().replace(',', '.')) || 0);
+  // Frais (transport, manutention…) : facultatifs, INCLUS dans le total payé.
+  const feesNum = parseFloat((fees || '').toString().replace(/\s/g, '').replace(',', '.')) || 0;
+  const purchasePaidTotal = effectivePurchaseTotal + feesNum;
+  const purchaseQtyNum = parseFloat((quantity || '').toString().replace(',', '.')) || 0;
 
   const handlePurchase = async () => {
     if (!date || !quantity || !feedType) {
@@ -178,7 +189,8 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
     const payload = {
       feed_type: feedType,
       quantity_kg: parseFloat(quantity),
-      total_price: Math.round(effectivePurchaseTotal * 100) / 100,
+      total_price: Math.round(purchasePaidTotal * 100) / 100,
+      fees: Math.round(feesNum * 100) / 100,
       unit_price: priceMode === 'unit' ? (Math.round(parseFloat(unitPrice) * 100) / 100) : null,
       date,
       lot: lotId,
@@ -361,6 +373,25 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
                      <MaterialIcons name="calculate" size={16} color={theme.colors.primary} />
                      <Text style={styles.computedText}>
                        Prix total : {computedPurchaseTotal.toLocaleString('fr-FR')} GNF
+                     </Text>
+                   </View>
+                 )}
+               </View>
+             )}
+
+             {activeTab === 'purchase' && (
+               <View style={styles.inputGroup}>
+                 <View style={styles.labelRow}>
+                   <MaterialIcons name="local-shipping" size={18} color={theme.colors.primary} />
+                   <Text style={styles.label}>Frais : transport, manutention… (facultatif)</Text>
+                 </View>
+                 <Input placeholder="0" value={fees} onChangeText={setFees} isNumeric style={styles.fieldInput} />
+                 {feesNum > 0 && effectivePurchaseTotal > 0 && (
+                   <View style={styles.computedBox}>
+                     <MaterialIcons name="calculate" size={16} color={theme.colors.primary} />
+                     <Text style={styles.computedText}>
+                       Total payé : {Math.round(purchasePaidTotal).toLocaleString('fr-FR')} GNF
+                       {purchaseQtyNum > 0 ? ` · coût réel ${Math.round(purchasePaidTotal / purchaseQtyNum).toLocaleString('fr-FR')} GNF/kg` : ''}
                      </Text>
                    </View>
                  )}

@@ -815,6 +815,13 @@ class FeedPurchaseSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['created_by']
     def validate(self, data):
+        # `fees` (transport, manutention…) est INCLUS dans total_price.
+        fees = data.get('fees', self.instance.fees if self.instance else 0) or 0
+        total = data.get('total_price', self.instance.total_price if self.instance else 0) or 0
+        if fees < 0:
+            raise serializers.ValidationError("Les frais ne peuvent pas être négatifs.")
+        if fees > total:
+            raise serializers.ValidationError("Les frais sont inclus dans le total payé : ils ne peuvent pas le dépasser.")
         lot = data.get('lot', self.instance.lot if self.instance else None)
         if lot and lot.status == 'ARCHIVE':
             raise serializers.ValidationError("Ce lot est archivé. Réactivez-le pour effectuer des modifications.")
@@ -1124,8 +1131,9 @@ class FeedPreparationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FeedPreparation
-        fields = ['id', 'farm', 'lot', 'feed_name', 'quantity_produced_kg', 'date', 'status', 'ingredients', 'created_by', 'created_by_name']
-        read_only_fields = ['created_by']
+        fields = ['id', 'farm', 'lot', 'feed_name', 'quantity_produced_kg', 'date', 'status', 'ingredients', 'created_by', 'created_by_name',
+                  'extra_cost', 'ingredients_cost', 'total_cost', 'cost_per_kg', 'cost_complete']
+        read_only_fields = ['created_by', 'ingredients_cost', 'total_cost', 'cost_per_kg', 'cost_complete']
         extra_kwargs = {'farm': {'required': False}}
 
     def validate(self, data):
@@ -1178,7 +1186,19 @@ class FeedPreparationSerializer(serializers.ModelSerializer):
         for ingredient_data in ingredients_data:
             FeedPreparationIngredient.objects.create(preparation=preparation, **ingredient_data)
 
+        self._refresh_costs(preparation)
         return preparation
+
+    @staticmethod
+    def _refresh_costs(preparation, old_name=None):
+        # Les ingrédients n'existent qu'après create()/update() : le coût se
+        # calcule ici (analyse, sans effet Finance), puis les distributions.
+        from .costing import compute_preparation_cost, refresh_feed_costs
+        compute_preparation_cost(preparation)
+        refresh_feed_costs(preparation.farm, preparation.feed_name)
+        if old_name and old_name != preparation.feed_name:
+            refresh_feed_costs(preparation.farm, old_name)
+        preparation.refresh_from_db()
 
     def update(self, instance, validated_data):
         # `ingredients` est un nested writable : DRF n'implémente pas update()
@@ -1187,6 +1207,7 @@ class FeedPreparationSerializer(serializers.ModelSerializer):
         # post_save/post_delete sur FeedPreparation(Ingredient) recalculent
         # ensuite les inventaires matières premières + aliment préparé.
         ingredients_data = validated_data.pop('ingredients', None)
+        old_name = instance.feed_name
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
@@ -1196,6 +1217,7 @@ class FeedPreparationSerializer(serializers.ModelSerializer):
             for ingredient_data in ingredients_data:
                 FeedPreparationIngredient.objects.create(preparation=instance, **ingredient_data)
 
+        self._refresh_costs(instance, old_name=old_name)
         return instance
 
 

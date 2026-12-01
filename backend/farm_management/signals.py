@@ -291,6 +291,12 @@ def handle_feed_purchase_change(sender, instance, **kwargs):
     elif instance.status == 'ANNULEE' and expense:
         Expense.objects.filter(id=expense.id).update(status='ANNULEE')
 
+    # Analyse des coûts (sans effet Finance) : le prix moyen de la matière a pu
+    # changer → mélanges qui l'utilisent, puis leurs distributions.
+    if instance.farm_id and kwargs.get('signal') is post_save:
+        from .costing import refresh_costs_for_material
+        refresh_costs_for_material(instance.farm, instance.feed_type)
+
 @receiver(post_save, sender=HealthPurchase)
 @receiver(post_delete, sender=HealthPurchase)
 def handle_health_purchase_change(sender, instance, **kwargs):
@@ -332,6 +338,10 @@ def handle_feed_usage_change(sender, instance, **kwargs):
     # (qui rafraîchit ensuite la ligne générale ferme via le helper).
     farm = instance.lot.farm if instance.lot_id else None
     recalculate_prepared_feed_inventory(farm, instance.lot, instance.feed_type)
+    # Coût de la distribution (analyse) : kg × coût moyen au kg du mélange.
+    if kwargs.get('signal') is post_save and instance.lot_id:
+        from .costing import compute_feed_cost
+        compute_feed_cost(instance)
 
 @receiver(post_save, sender=FeedPreparation)
 @receiver(post_delete, sender=FeedPreparation)
@@ -341,6 +351,38 @@ def handle_feed_preparation_change(sender, instance, **kwargs):
     materials = instance.ingredients.values_list('material_name', flat=True).distinct()
     for mat in materials:
         recalculate_feed_inventory(instance.farm, mat)
+    if kwargs.get('signal') is post_save:
+        _sync_preparation_expense(instance)
+    # Un mélange ajouté/annulé change le coût moyen de l'aliment préparé.
+    from .costing import refresh_feed_costs
+    refresh_feed_costs(instance.farm, instance.feed_name)
+
+
+def _sync_preparation_expense(preparation):
+    """Frais de préparation PAYÉS (machine, fret…) = dépense réelle, liée au
+    mélange (même principe que l'achat ↔ sa dépense). Annulée avec le mélange
+    ou si les frais repassent à 0."""
+    prep = FeedPreparation.objects.filter(id=preparation.id).select_related('expense').first()
+    if prep is None:
+        return
+    expense = prep.expense
+    amount = prep.extra_cost or 0
+    if prep.status == 'ACTIVE' and amount > 0:
+        values = {
+            'farm': prep.farm,
+            'category': 'ALIMENTATION',
+            'description': f"Frais de préparation {prep.feed_name} - {prep.quantity_produced_kg}kg",
+            'amount': amount,
+            'date': prep.date,
+            'status': 'ACTIVE',
+        }
+        if expense:
+            Expense.objects.filter(id=expense.id).update(**values)
+        else:
+            new_expense = Expense.objects.create(created_by=prep.created_by, **values)
+            FeedPreparation.objects.filter(id=prep.id).update(expense=new_expense)
+    elif expense:
+        Expense.objects.filter(id=expense.id).update(status='ANNULEE')
 
 @receiver(post_save, sender=FeedPreparationIngredient)
 @receiver(post_delete, sender=FeedPreparationIngredient)

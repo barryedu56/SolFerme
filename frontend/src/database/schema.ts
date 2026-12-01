@@ -32,7 +32,7 @@
  *    (ex: -1, -2...). Le SyncManager remplace par le vrai ID après synchro.
  *  - `_needs_sync INTEGER DEFAULT 0` : marque les records créés/modifiés offline.
  */
-export const VERSION = 14;
+export const VERSION = 15;
 
 // Migrations incrémentales (appliquées seulement si _schema_version < VERSION)
 export const MIGRATIONS: { from: number; sql: string[] }[] = [
@@ -269,6 +269,19 @@ export const MIGRATIONS: { from: number; sql: string[] }[] = [
     updated_at TEXT,
     _needs_sync INTEGER DEFAULT 0
   )`,
+    ],
+  },
+  {
+    from: 14,
+    sql: [
+      // Frais d'achat (inclus dans total_price) et coût calculé des mélanges.
+      `ALTER TABLE feed_purchases ADD COLUMN fees REAL DEFAULT 0`,
+      `ALTER TABLE feed_preparations ADD COLUMN extra_cost REAL DEFAULT 0`,
+      `ALTER TABLE feed_preparations ADD COLUMN ingredients_cost REAL`,
+      `ALTER TABLE feed_preparations ADD COLUMN total_cost REAL`,
+      `ALTER TABLE feed_preparations ADD COLUMN cost_per_kg REAL`,
+      `ALTER TABLE feed_preparations ADD COLUMN cost_complete INTEGER DEFAULT 1`,
+      `ALTER TABLE feed_preparations ADD COLUMN expense_id INTEGER`,
     ],
   },
 ];
