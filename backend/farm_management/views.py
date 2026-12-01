@@ -577,6 +577,12 @@ class FarmViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
             def to_float_list(qs):
                 return [{**item, 'value': float(item['value'] or 0)} for item in list(qs)]
 
+            # Les colonnes `date` sont déjà des dates : « tronquer au jour » est
+            # l'identité. TruncDate (fait pour les DateTimeField) échoue sous
+            # SQLite ; F('date') donne le même résultat partout.
+            def trunc_func(field, _f=trunc_func):
+                return F(field) if _f is TruncDate else _f(field)
+
             charts = {
                 'production': to_float_list(productions_period.annotate(day=trunc_func('date')).values('day').annotate(value=Sum('casiers_produits')).order_by('day')),
                 'feeding': to_float_list(feeds_period.annotate(day=trunc_func('date')).values('day').annotate(value=Sum('quantity_kg')).order_by('day')),

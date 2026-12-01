@@ -13,6 +13,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Alert, Platform, ActivityIndicator } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
+import NetInfo from '@react-native-community/netinfo';
+import { useDataChange } from '../hooks/useDataChange';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { repositoryProvider } from '../repositories';
@@ -96,6 +98,22 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
 
   useEffect(() => { setLoading(true); load(day); }, [day, load]);
   useFocusEffect(useCallback(() => { load(day); }, [day, load]));
+
+  // Retour du réseau : recharger la fiche (elle se calcule sur le serveur).
+  useEffect(() => {
+    let wasOffline = false;
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      const online = !!state.isConnected && state.isInternetReachable !== false;
+      if (!online) { wasOffline = true; return; }
+      if (wasOffline) { wasOffline = false; setTimeout(() => load(day), 1500); }
+    });
+    return unsubscribe;
+  }, [day, load]);
+
+  // Saisies et fins de synchronisation (y compris celles faites hors ligne,
+  // envoyées au retour du réseau) : la fiche se met à jour toute seule.
+  const reloadOnChange = useCallback(() => { load(day); }, [day, load]);
+  useDataChange(['productions', 'feeds', 'chicken_movements', 'health_records', 'sales', 'expenses'], reloadOnChange, 1200);
 
   const loadFeedNames = useCallback(async () => {
     try {
