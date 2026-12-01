@@ -281,14 +281,15 @@ export const MIGRATIONS: { from: number; sql: string[] }[] = [
       `ALTER TABLE feed_preparations ADD COLUMN total_cost REAL`,
       `ALTER TABLE feed_preparations ADD COLUMN cost_per_kg REAL`,
       `ALTER TABLE feed_preparations ADD COLUMN cost_complete INTEGER DEFAULT 1`,
-      `ALTER TABLE feed_preparations ADD COLUMN expense_id INTEGER`,
     ],
   },
   {
     from: 15,
     sql: [
-      // Dépense rattachée (facultativement) à une salle.
+      // Dépense rattachée (facultativement) à une salle ; heure des distributions.
       `ALTER TABLE expenses ADD COLUMN lot_id INTEGER`,
+      // Heure de la distribution.
+      `ALTER TABLE feeds ADD COLUMN time TEXT`,
     ],
   },
 ];

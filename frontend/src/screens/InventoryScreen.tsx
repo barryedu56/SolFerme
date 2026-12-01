@@ -7,7 +7,7 @@ import { repositoryProvider } from '../repositories';
 import { useTranslation } from '../context/LanguageContext';
 import { useBreakpoint } from '../hooks/useBreakpoint';
 import { formatNumber } from '../utils/formatters';
-import { generateInventoryPDF } from '../utils/reportGenerator';
+import { generateInventoryPDF, exportMixCost } from '../utils/reportGenerator';
 import { STOCK_THRESHOLDS } from '../constants/InventoryConstants';
 import { Screen, ScreenHeader, Card, StatTile, Chip, SectionHeader, Badge, space, radius } from '../components/ui';
 import { Input } from '../components/Input';
@@ -225,6 +225,7 @@ export const InventoryScreen = ({ navigation }: any) => {
     setAdjCounted(''); setAdjReason('Inventaire'); setAdjNote('');
     setAdjDate(new Date().toISOString().split('T')[0]);
     setAdjHistory([]);
+    setMixCost(null);
     setDetail({ kind, item });
     if (kind !== 'prepared') loadAdjustments({ kind, item });
   };
@@ -322,6 +323,31 @@ export const InventoryScreen = ({ navigation }: any) => {
       toast.error(t('common.actionImpossible'), getErrorMessage(e, 'Échec du réapprovisionnement.'));
     } finally {
       setQaSaving(false);
+    }
+  };
+
+  // ── Analyse du coût du dernier mélange de ce nom (lecture seule, hors Finance) ──
+  const [mixCost, setMixCost] = useState<any>(null);
+  const [mixCostLoading, setMixCostLoading] = useState(false);
+  const loadMixCost = async (item: any) => {
+    const farmId = restockFarmId(item);
+    if (!farmId) { toast.error(t('common.error'), 'Ferme introuvable pour ce mélange.'); return; }
+    setMixCostLoading(true);
+    try {
+      const res = await repositoryProvider.api.get<any[]>('/feed-preparations/', { params: { farm: farmId } });
+      const list = Array.isArray(res.data) ? res.data : ((res.data as any)?.results || []);
+      const last = list
+        .filter((p: any) => p.feed_name === item.feed_name && p.status !== 'ANNULEE' && Number(p.id) > 0)
+        .filter((p: any) => (item.lot ? Number(p.lot) === Number(item.lot) : p.lot == null))
+        .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')) || (b.id - a.id))[0];
+      if (!last) { toast.info(t('common.info'), 'Aucun mélange synchronisé à analyser pour cet aliment.'); return; }
+      const c = await repositoryProvider.api.get<any>(`/feed-preparations/${last.id}/cost/`);
+      if (!c?.data?.ingredients) throw new Error('offline');
+      setMixCost(c.data);
+    } catch (e: any) {
+      toast.error(t('common.error'), e?.response ? getErrorMessage(e, "Analyse indisponible.") : "L'analyse se calcule sur le serveur : connecte-toi à Internet.");
+    } finally {
+      setMixCostLoading(false);
     }
   };
 
@@ -494,6 +520,39 @@ export const InventoryScreen = ({ navigation }: any) => {
                           loading={refaireLoading}
                           style={{ marginTop: space.sm, height: 52, borderRadius: radius.lg }}
                         />
+                        {isOwner && (
+                          <>
+                            <View style={S.qaDivider} />
+                            <Text style={S.qaSectionLabel}>Analyse du coût</Text>
+                            {!mixCost ? (
+                              <Button title="Voir le coût du dernier mélange" variant="outline" onPress={() => loadMixCost(it)} loading={mixCostLoading}
+                                      style={{ marginTop: space.xs, height: 48, borderRadius: radius.lg }} />
+                            ) : (
+                              <>
+                                <Text style={S.qaSub}>Mélange du {String(mixCost.date).split('-').reverse().join('/')} · {formatNumber(mixCost.quantity_produced_kg)} kg</Text>
+                                {mixCost.ingredients.map((i: any) => (
+                                  <View key={i.material_name} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                                    <Text style={S.qaHint}>{i.material_name} · {formatNumber(i.quantity_kg)} kg{i.unit_cost !== null ? ` × ${formatNumber(Math.round(i.unit_cost))}` : ''}</Text>
+                                    <Text style={S.qaHint}>{i.cost === null ? 'prix inconnu' : `${formatNumber(Math.round(i.cost))} GNF`}</Text>
+                                  </View>
+                                ))}
+                                {mixCost.extra_cost > 0 && (
+                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                                    <Text style={S.qaHint}>Frais de préparation</Text>
+                                    <Text style={S.qaHint}>{formatNumber(Math.round(mixCost.extra_cost))} GNF</Text>
+                                  </View>
+                                )}
+                                <Text style={[S.qaCalc, { marginTop: 4 }]}>
+                                  Total : {formatNumber(Math.round(mixCost.total_cost))} GNF · {formatNumber(Math.round(mixCost.cost_per_kg))} GNF/kg
+                                </Text>
+                                {!mixCost.cost_complete && <Text style={[S.qaHint, { color: '#B45309' }]}>Coût incomplet : un ingrédient n'a aucun prix d'achat.</Text>}
+                                <Button title="Télécharger l'analyse" onPress={() => exportMixCost(mixCost, t)}
+                                        style={{ marginTop: space.sm, height: 48, borderRadius: radius.lg }} />
+                                <Text style={S.qaHint}>Analyse uniquement : rien n'est ajouté à la Finance.</Text>
+                              </>
+                            )}
+                          </>
+                        )}
                       </>
                     ) : (
                       <>

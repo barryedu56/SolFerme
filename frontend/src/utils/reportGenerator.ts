@@ -1099,3 +1099,92 @@ export const generateProductionExcel = async (stats: any, period: string, t: (ke
 };
 
 
+
+// ─────────────────── Analyses (journée, mélange) ───────────────────
+// Documents d'ANALYSE : ils n'ont aucun effet sur la Finance.
+
+const esc = (v: any) => String(v ?? '').replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>
+)[c]);
+const money = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${formatNumber(Math.round(v))} GNF`);
+const frDay = (d: any) => { const [y, m, j] = String(d).slice(0, 10).split('-'); return `${j}/${m}/${y}`; };
+
+const reportShell = (title: string, subtitle: string, body: string) => `
+  <div style="font-family: sans-serif; color:#111; padding: 8px;">
+    <h1 style="margin:0; font-size:22px;">SolFerme — ${esc(title)}</h1>
+    <p style="margin:4px 0 16px; color:#555;">${esc(subtitle)}</p>
+    ${body}
+    <p style="margin-top:18px; font-size:11px; color:#777;">Document d'analyse : estimation pour piloter l'élevage. Il n'ajoute ni ne retire rien dans la Finance.
+    Généré le ${new Date().toLocaleString('fr-FR')}.</p>
+  </div>`;
+
+const table = (head: string[], rows: (string | number)[][]) => `
+  <table style="width:100%; border-collapse:collapse; margin:8px 0 14px; font-size:13px;">
+    <thead><tr>${head.map((h, i) => `<th style="text-align:${i ? 'right' : 'left'}; background:#f9d760; padding:6px; border:1px solid #333;">${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td style="text-align:${i ? 'right' : 'left'}; padding:6px; border:1px solid #999;">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table>`;
+
+/** Fiche « Ma journée » d'une salle (réponse de /lots/<id>/daily/). */
+export const exportDailySheet = (sheet: any, t: (key: string, params?: any, fallback?: string) => string) => {
+  const a = sheet.analysis || {};
+  const p = sheet.production || {};
+  const day = frDay(sheet.date);
+  const name = `${sheet.lot?.name || 'Salle'} (${sheet.lot?.farm_name || ''})`;
+  const analysisRows: (string | number)[][] = [
+    ['Recette estimée', money(a.revenue_estimate)],
+    ['Aliment distribué', money(a.feed_cost)],
+    ['Soins', money(a.health_cost)],
+    ['Charges journalières (analyse)', money(a.daily_charges)],
+    ['Dépenses de la salle', money(a.lot_expenses)],
+    ['Part des dépenses communes', money(a.common_expenses_share)],
+    ['Coût total', money(a.total_cost)],
+    ['Marge du jour', money(a.margin)],
+    ['Coût par casier', money(a.cost_per_casier)],
+    ['Seuil de rentabilité (casiers)', a.breakeven_casiers ?? '—'],
+  ];
+  const feeds = (sheet.feeds || []).map((f: any) => [`${f.time || '—'}  ${f.feed_type}${f.auto ? ' (auto)' : ''}`, `${formatNumber(f.quantity_kg)} kg`, money(f.cost)]);
+  const charges = (a.daily_charges_detail || []).map((c: any) => [`${c.description}${c.common ? ' (commune, au prorata)' : ''}`, money(c.amount), money(c.counted)]);
+  const html = reportShell(`Analyse du ${day}`, name, `
+    ${table(['Production', ''], [
+      ['Casiers ramassés', p.casiers ?? 0], ['Casiers vendables', p.vendables ?? 0],
+      ['Œufs cassés', p.oeufs_casses ?? 0], ['Taux de ponte', p.ponte_pct === null || p.ponte_pct === undefined ? '—' : `${p.ponte_pct} %`],
+      ['Poules présentes', sheet.lot?.birds ?? '—'],
+    ])}
+    ${feeds.length ? table(['Distributions', 'Quantité', 'Coût'], feeds) : ''}
+    ${charges.length ? table(['Charges journalières', 'Par jour', 'Compté'], charges) : ''}
+    ${table(['Analyse du jour', 'Montant'], analysisRows)}
+  `);
+  const rows = [
+    { Rubrique: 'Casiers ramassés', Valeur: p.casiers ?? 0 },
+    { Rubrique: 'Taux de ponte (%)', Valeur: p.ponte_pct ?? '' },
+    ...analysisRows.map(([k, v]) => ({ Rubrique: String(k), Valeur: String(v) })),
+  ];
+  requestExportFormat(`l'analyse du ${day}`, rows, html, `SolFerme_Analyse_${(sheet.lot?.name || 'salle').replace(/\s+/g, '_')}_${String(sheet.date).slice(0, 10)}`, t);
+};
+
+/** Analyse du coût d'un mélange (réponse de /feed-preparations/<id>/cost/). */
+export const exportMixCost = (mix: any, t: (key: string, params?: any, fallback?: string) => string) => {
+  const rows = (mix.ingredients || []).map((i: any) => [
+    i.material_name, `${formatNumber(i.quantity_kg)} kg`,
+    i.unit_cost === null ? 'prix inconnu' : `${formatNumber(Math.round(i.unit_cost))} GNF/kg`,
+    money(i.cost), i.share_pct === null ? '—' : `${i.share_pct} %`,
+  ]);
+  const html = reportShell(`Coût du mélange « ${mix.feed_name} »`,
+    `${frDay(mix.date)} · ${formatNumber(mix.quantity_produced_kg)} kg · ${mix.lot_name || 'stock général'} (${mix.farm_name || ''})`, `
+    ${table(['Ingrédient', 'Quantité', 'Coût moyen', 'Coût', 'Part'], rows)}
+    ${table(['Synthèse', 'Montant'], [
+      ['Ingrédients pris au stock', money(mix.ingredients_cost)],
+      ['Frais de préparation (machine, fret…)', money(mix.extra_cost)],
+      ['Coût total du mélange', money(mix.total_cost)],
+      ['Coût par kg', `${formatNumber(Math.round(mix.cost_per_kg))} GNF/kg`],
+    ])}
+    ${mix.cost_complete ? '' : '<p style="color:#b45309;">Coût incomplet : au moins un ingrédient n\'a aucun prix d\'achat enregistré.</p>'}
+    <p style="font-size:11px; color:#777;">Coût moyen d'une matière = montants payés (frais d'achat compris) ÷ kg achetés, jusqu'à la date du mélange.</p>
+  `);
+  const data = (mix.ingredients || []).map((i: any) => ({
+    Ingredient: i.material_name, Quantite_kg: i.quantity_kg, Cout_moyen_kg: i.unit_cost ?? '', Cout: i.cost ?? '', Part_pct: i.share_pct ?? '',
+  }));
+  data.push({ Ingredient: 'Frais de préparation', Quantite_kg: '', Cout_moyen_kg: '', Cout: mix.extra_cost, Part_pct: '' } as any);
+  data.push({ Ingredient: 'TOTAL', Quantite_kg: mix.quantity_produced_kg, Cout_moyen_kg: mix.cost_per_kg, Cout: mix.total_cost, Part_pct: '' } as any);
+  requestExportFormat(`le coût du mélange`, data, html, `SolFerme_Melange_${String(mix.feed_name).replace(/\s+/g, '_')}_${String(mix.date).slice(0, 10)}`, t);
+};

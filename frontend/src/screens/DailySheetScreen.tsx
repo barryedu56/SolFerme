@@ -23,6 +23,8 @@ import { DatePicker } from '../components/DatePicker';
 import { formatNumber } from '../utils/formatters';
 import { toast } from '../utils/toast';
 import { getErrorMessage } from '../utils/errors';
+import { exportDailySheet } from '../utils/reportGenerator';
+import { useTranslation } from '../context/LanguageContext';
 
 const iso = (d: Date) => d.toISOString().split('T')[0];
 const shift = (day: string, n: number) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
@@ -36,6 +38,7 @@ const frDate = (day: string) => {
 export const DailySheetScreen = ({ route, navigation }: any) => {
   const { theme } = useTheme();
   const { userRole } = useAuth() as any;
+  const { t } = useTranslation();
   const isOwner = userRole === 'PROPRIETAIRE';
   const S = useMemo(() => createStyles(theme), [theme]);
   const { lotId, lotName, farmId, lotPurchaseDate } = route.params || {};
@@ -61,6 +64,9 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
   const [pQty, setPQty] = useState('');
   const [pStart, setPStart] = useState(today);
   const [pEnd, setPEnd] = useState('');
+  // Heures de distribution du plan (la quantité du jour est répartie entre elles)
+  const [pTimes, setPTimes] = useState<string[]>(['07:00']);
+  const [pNewTime, setPNewTime] = useState('');
   const [chargeOpen, setChargeOpen] = useState(false);
   const [cDesc, setCDesc] = useState('Salaire des employés');
   const [cAmount, setCAmount] = useState('');
@@ -152,15 +158,26 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
   };
 
   // ── Plan de distribution ──
+  const addTime = () => {
+    const m = pNewTime.trim().match(/^([01]?\d|2[0-3])[:hH]([0-5]\d)$/);
+    if (!m) { toast.error('Heure invalide', 'Exemple : 16:00'); return; }
+    const hhmm = `${m[1].padStart(2, '0')}:${m[2]}`;
+    if (pTimes.length >= 6) { toast.error('Trop de distributions', '6 par jour au maximum.'); return; }
+    setPTimes(Array.from(new Set([...pTimes, hhmm])).sort());
+    setPNewTime('');
+  };
+  const removeTime = (hhmm: string) => { if (pTimes.length > 1) setPTimes(pTimes.filter((x) => x !== hhmm)); };
+
   const createPlan = async () => {
     if (!pFeed || !(num(pQty) > 0)) { toast.error('Plan incomplet', 'Choisis un mélange et une quantité par jour.'); return; }
     setBusy(true);
     try {
       await repositoryProvider.api.post('/feed-plans/', {
-        lot: lotId, feed_name: pFeed, daily_qty_kg: num(pQty), start_date: pStart, end_date: pEnd || null,
+        lot: lotId, feed_name: pFeed, daily_qty_kg: num(pQty), times: pTimes.join(','),
+        start_date: pStart, end_date: pEnd || null,
       });
-      toast.success('Plan créé', `${formatNumber(num(pQty))} kg de « ${pFeed} » distribués chaque jour.`);
-      setPlanOpen(false); setPQty(''); setPEnd('');
+      toast.success('Plan créé', `${formatNumber(num(pQty))} kg de « ${pFeed} » par jour, à ${pTimes.join(' et ')}.`);
+      setPlanOpen(false); setPQty(''); setPEnd(''); setPTimes(['07:00']);
       load(day);
     } catch (e: any) {
       notify('Plan refusé', getErrorMessage(e, "Impossible de créer le plan (une connexion Internet est nécessaire)."));
@@ -180,14 +197,14 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
         farm: farmId ?? data?.lot?.farm, lot: cScope === 'lot' ? lotId : null, category: "Main d'œuvre",
         description: cDesc.trim(), amount: num(cAmount), start_date: cStart,
       });
-      toast.success('Charge créée', `${gnf(num(cAmount))} enregistrés automatiquement chaque jour.`);
+      toast.success('Charge ajoutée', `${gnf(num(cAmount))} par jour, comptés dans l'analyse.`);
       setChargeOpen(false); setCAmount('');
       load(day);
     } catch (e: any) {
       notify('Charge refusée', getErrorMessage(e, 'Impossible de créer la charge (une connexion Internet est nécessaire).'));
     } finally { setBusy(false); }
   };
-  const stopCharge = (c: any) => confirm('Arrêter cette charge ?', `« ${c.description} » ne sera plus enregistrée automatiquement. Les dépenses déjà créées restent dans la Finance.`, async () => {
+  const stopCharge = (c: any) => confirm('Arrêter cette charge ?', `« ${c.description} » ne sera plus comptée dans l'analyse à partir d'aujourd'hui (les jours passés la gardent).`, async () => {
     try { await repositoryProvider.api.delete(`/recurring-charges/${c.id}/`); toast.success('Charge arrêtée', c.description); load(day); }
     catch (e: any) { notify('Erreur', getErrorMessage(e, "Impossible d'arrêter la charge.")); }
   });
@@ -213,7 +230,14 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
       width="narrow"
       refreshing={refreshing}
       onRefresh={() => { setRefreshing(true); load(day); }}
-      header={<ScreenHeader title="Ma journée" subtitle={lotName || d?.lot?.name} onBack={() => navigation.goBack()} />}
+      header={
+        <ScreenHeader
+          title="Ma journée"
+          subtitle={lotName || d?.lot?.name}
+          onBack={() => navigation.goBack()}
+          actions={isOwner && d ? [{ icon: 'file-download', label: "Télécharger l'analyse", onPress: () => exportDailySheet(d, t), tint: theme.colors.primary }] : []}
+        />
+      }
     >
       {/* ── Choix du jour ── */}
       <View style={S.dayBar}>
@@ -281,13 +305,16 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
               <Row left="Recette estimée" sub={a.egg_price ? `${formatNumber(d.production.vendables)} casiers vendables × ${gnf(a.egg_price)}` : 'Aucune vente récente : prix du casier inconnu'} right={gnf(a.revenue_estimate)} />
               <Row left="Aliment distribué" right={`− ${gnf(a.feed_cost)}`} />
               {a.health_cost > 0 && <Row left="Soins" right={`− ${gnf(a.health_cost)}`} />}
+              {(a.daily_charges_detail || []).map((c: any) => (
+                <Row key={`c${c.id}`} left={c.description} sub={c.common ? `Charge commune, part de la salle (${a.common_share_pct} %)` : 'Charge journalière'} right={`− ${gnf(c.counted)}`} />
+              ))}
               <Row left="Dépenses de la salle" right={`− ${gnf(a.lot_expenses)}`} />
               {a.common_expenses_share > 0 && <Row left="Part des dépenses communes" sub={`${a.common_share_pct} % (au prorata des poules)`} right={`− ${gnf(a.common_expenses_share)}`} />}
               <View style={S.divider} />
               <Row left="Marge du jour" right={a.margin === null ? '—' : gnf(a.margin)} color={a.margin === null ? undefined : (a.margin >= 0 ? '#2E7D32' : theme.colors.danger)} />
               <Row left="Coût par casier" right={gnf(a.cost_per_casier)} />
               {a.breakeven_casiers !== null && <Row left="Seuil de rentabilité" right={`${formatNumber(a.breakeven_casiers)} casiers`} />}
-              <Text style={S.hint}>Estimation pour piloter la salle : elle n'ajoute ni ne retire rien dans la Finance.</Text>
+              <Text style={S.hint}>Estimation pour piloter la salle : elle n'ajoute ni ne retire rien dans la Finance. Touche ⬇ en haut pour la télécharger.</Text>
             </Card>
           )}
 
@@ -295,7 +322,7 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
           <SectionHeader title="Alimentation" icon="silo" />
           <Card style={S.card}>
             {d.feeds.length === 0 ? <Text style={S.hint}>Aucune distribution ce jour.</Text> : d.feeds.map((f: any) => (
-              <Row key={f.id} left={f.feed_type} badge={f.auto ? 'Auto' : undefined}
+              <Row key={f.id} left={`${f.time ? `${f.time} · ` : ''}${f.feed_type}`} badge={f.auto ? 'Auto' : undefined}
                    right={`${formatNumber(f.quantity_kg)} kg${isOwner && f.cost !== undefined ? ` · ${gnf(f.cost)}` : ''}`} />
             ))}
           </Card>
@@ -328,8 +355,8 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
             <>
               <SectionHeader title="Dépenses du jour" icon="cash-minus" />
               <Card style={S.card}>
-                {d.expenses.lot.map((e: any) => <Row key={e.id} left={e.description} sub={e.category} badge={e.auto ? 'Auto' : undefined} right={gnf(e.amount)} />)}
-                {d.expenses.common.map((e: any) => <Row key={e.id} left={e.description} sub={`${e.category} · commune à la ferme`} badge={e.auto ? 'Auto' : undefined} right={gnf(e.amount)} />)}
+                {d.expenses.lot.map((e: any) => <Row key={e.id} left={e.description} sub={e.category} right={gnf(e.amount)} />)}
+                {d.expenses.common.map((e: any) => <Row key={e.id} left={e.description} sub={`${e.category} · commune à la ferme`} right={gnf(e.amount)} />)}
               </Card>
             </>
           )}
@@ -356,7 +383,7 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
             {d.plans.length === 0 && <Text style={S.hint}>Aucun plan. Un plan distribue chaque jour la même quantité et retire du stock tout seul.</Text>}
             {d.plans.map((p: any) => (
               <View key={p.id} style={S.autoItem}>
-                <Row left={`${formatNumber(p.daily_qty_kg)} kg/jour · ${p.feed_name}`}
+                <Row left={`${formatNumber(p.daily_qty_kg)} kg/jour · ${p.feed_name}`} badge={(p.times || '').split(',').filter(Boolean).join(' · ')}
                      sub={`Stock : ${formatNumber(p.stock_kg)} kg${p.days_left !== null ? ` — environ ${p.days_left} jour(s)` : ''}${p.end_date ? ` · jusqu'au ${frDate(String(p.end_date))}` : ''}`} />
                 {!!p.last_message && <Text style={[S.hint, { color: theme.colors.danger }]}>{p.last_message}</Text>}
                 {p.days_left !== null && p.days_left <= 2 && !p.last_message && (
@@ -378,6 +405,23 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
                 </View>
                 <Text style={S.label}>Quantité par jour (kg)</Text>
                 <Input placeholder="100" value={pQty} onChangeText={setPQty} isNumeric />
+                <Text style={S.label}>Heures de distribution</Text>
+                <View style={S.chips}>
+                  {pTimes.map((hh) => <Chip key={hh} label={pTimes.length > 1 ? `${hh}  ✕` : hh} active onPress={() => removeTime(hh)} />)}
+                </View>
+                <View style={[S.twoCols, { alignItems: 'center', marginTop: 6 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Input placeholder="16:00" value={pNewTime} onChangeText={setPNewTime} maxLength={5} />
+                  </View>
+                  <Pressable onPress={addTime}><Text style={S.addLink}>+ Ajouter l'heure</Text></Pressable>
+                </View>
+                {num(pQty) > 0 && (
+                  <Text style={S.hint}>
+                    {pTimes.length > 1
+                      ? `Soit ${formatNumber(Math.round((num(pQty) / pTimes.length) * 100) / 100)} kg à ${pTimes.join(', ')}.`
+                      : `${formatNumber(num(pQty))} kg à ${pTimes[0]}.`} Chaque distribution est faite une fois l'heure passée.
+                  </Text>
+                )}
                 <DatePicker label="À partir du" value={pStart} onChange={setPStart} />
                 <DatePicker label="Jusqu'au (facultatif)" value={pEnd} onChange={setPEnd} />
                 {!!pEnd && <Pressable onPress={() => setPEnd('')}><Text style={S.cancelLink}>Sans date de fin</Text></Pressable>}
@@ -390,8 +434,8 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
             {isOwner && (
               <>
                 <View style={S.divider} />
-                <Text style={S.cardTitle}>Charges journalières</Text>
-                {(d.charges || []).length === 0 && <Text style={S.hint}>Aucune. Exemple : le salaire des employés, enregistré chaque jour comme dépense.</Text>}
+                <Text style={S.cardTitle}>Charges journalières (analyse)</Text>
+                {(d.charges || []).length === 0 && <Text style={S.hint}>Aucune. Exemple : le salaire des employés, compté chaque jour dans l'analyse.</Text>}
                 {(d.charges || []).map((c: any) => (
                   <View key={c.id} style={S.autoItem}>
                     <Row left={c.description} sub={c.lot ? 'Cette salle' : 'Toute la ferme'} right={`${gnf(c.amount)}/j`} />
@@ -412,9 +456,9 @@ export const DailySheetScreen = ({ route, navigation }: any) => {
                       <Chip label="Toute la ferme" active={cScope === 'farm'} onPress={() => setCScope('farm')} />
                     </View>
                     <DatePicker label="À partir du" value={cStart} onChange={setCStart} />
-                    <Button title="Créer la charge" onPress={createCharge} loading={busy} style={S.mainBtn} />
+                    <Button title="Ajouter la charge" onPress={createCharge} loading={busy} style={S.mainBtn} />
                     <Pressable onPress={() => setChargeOpen(false)}><Text style={S.cancelLink}>Annuler</Text></Pressable>
-                    <Text style={S.hint}>C'est une vraie dépense : elle apparaît chaque jour dans la Finance.</Text>
+                    <Text style={S.hint}>Analyse seulement : aucune dépense n'est créée dans la Finance.</Text>
                   </View>
                 )}
               </>

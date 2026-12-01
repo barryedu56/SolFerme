@@ -339,10 +339,10 @@ export const PreparationScreen = ({ route, navigation }: any) => {
           ))}
 
           <Card style={styles.infoCard}>
-            <Text style={{ fontWeight: '700', color: theme.colors.text, marginBottom: 6 }}>Frais de préparation payés : machine, fret… (facultatif)</Text>
+            <Text style={{ fontWeight: '700', color: theme.colors.text, marginBottom: 6 }}>Frais de préparation : machine, fret… (facultatif)</Text>
             <Input placeholder="0" value={extraCost} onChangeText={setExtraCost} isNumeric />
             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 4 }}>
-              Montant réellement payé : il est enregistré comme dépense dans la Finance.
+              Entrent dans le coût du mélange (analyse) : aucune dépense n'est créée dans la Finance.
             </Text>
 
             <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border }}>

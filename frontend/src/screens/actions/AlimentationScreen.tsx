@@ -24,6 +24,9 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
   const [feedType, setFeedType] = useState(item?.feed_type || '');
   const [quantity, setQuantity] = useState(item?.quantity_kg?.toString() || '');
   const [bags, setBags] = useState(item?.bags_count?.toString() || '');
+  // Heure de la distribution (on peut distribuer plusieurs fois par jour).
+  const nowHHMM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const [feedTime, setFeedTime] = useState<string>(item?.time ? String(item.time).slice(0, 5) : nowHHMM());
   // En édition d'un achat, total_price inclut les frais : on ré-affiche le prix
   // de la marchandise seule (total − frais) dans le champ « Prix total ».
   const [cost, setCost] = useState(
@@ -141,10 +144,17 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
       return;
     }
 
+    const timeMatch = (feedTime || '').trim().match(/^([01]?\d|2[0-3])[:hH]([0-5]\d)$/);
+    if (feedTime.trim() && !timeMatch) {
+      toast.error(t('common.error'), 'Heure invalide (exemple : 07:30).');
+      return;
+    }
+
     setLoading(true);
     const payload = {
       lot: lotId,
       date,
+      time: timeMatch ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}` : null,
       feed_type: feedType,
       quantity_kg: parseFloat(quantity),
       bags_count: bags ? parseInt(bags) : 0,
@@ -236,6 +246,12 @@ export const ActionAlimentationScreen = ({ route, navigation }: any) => {
               <View style={styles.lotTexts}>
                 <Text style={styles.lotNameText}>{t('lots.lot')}: {lotName}</Text>
                 <DatePicker value={date} onChange={setDate} />
+                {activeTab === 'distribution' && (
+                  <View style={{ marginTop: 8 }}>
+                    <Text style={styles.label}>Heure de la distribution</Text>
+                    <Input placeholder="07:30" value={feedTime} onChangeText={setFeedTime} maxLength={5} style={styles.fieldInput} />
+                  </View>
+                )}
               </View>
             </View>
           </Card>
