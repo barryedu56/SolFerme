@@ -62,6 +62,7 @@ import { InventoryScreen } from '../screens/InventoryScreen';
 import { EmployeeRequestsScreen } from '../screens/EmployeeRequestsScreen';
 import { EmployeePayrollScreen } from '../screens/EmployeePayrollScreen';
 import { AdminLoginScreen } from '../screens/superadmin/AdminLoginScreen';
+import { DailySheetScreen } from '../screens/DailySheetScreen';
 import { SuperAdminNavigator } from './SuperAdminNavigator';
 
 import { View, Text, StyleSheet, Image, Platform, Pressable } from 'react-native';
@@ -236,6 +237,7 @@ function FarmsNavigator() {
       <FarmsStack.Screen name="ActionEtatPoules" component={ActionEtatPoulesScreen} />
       <FarmsStack.Screen name="ActionReminder" component={ActionReminderScreen} />
       <FarmsStack.Screen name="LotHistory" component={LotHistoryScreen} />
+      <FarmsStack.Screen name="DailySheet" component={DailySheetScreen} />
     </FarmsStack.Navigator>
   );
 }

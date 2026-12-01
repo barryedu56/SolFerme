@@ -545,6 +545,7 @@ export const LotDetailScreen = ({ route, navigation }: any) => {
   };
 
   const allActions = [
+    { title: 'Ma journée', screen: 'DailySheet', icon: 'today', iconType: 'MaterialIcons', ownerOnly: false },
     { title: t('actions.sale'), screen: 'ActionVente', icon: 'add-shopping-cart', iconType: 'MaterialIcons', ownerOnly: true },
     { title: "Vente Poules", screen: 'ActionVentePoules', icon: 'shopping-basket', iconType: 'MaterialIcons', ownerOnly: true },
     { title: t('actions.production'), screen: 'ActionProduction', icon: 'egg', iconType: 'MaterialCommunityIcons', ownerOnly: false },
