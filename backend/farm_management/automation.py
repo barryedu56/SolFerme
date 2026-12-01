@@ -1,4 +1,4 @@
-"""Opérations automatiques journalières : plan de distribution.
+"""Opérations automatiques journalières : distribution et production.
 
 Appelé par la commande `run_auto_operations` (scheduler, toutes les 10 min) et
 juste après la création d'un plan/d'une charge. IDEMPOTENT : chaque jour n'est
@@ -123,14 +123,64 @@ def run_feed_plan(plan, today=None, now_time=None):
     return created
 
 
+def run_production_plan(plan, today=None):
+    """Enregistre la production due de chaque jour (casiers vendables).
+    Décimales reportées d'un jour sur l'autre (`carry`). Renvoie le nombre créé."""
+    from decimal import Decimal
+    from .models import Production
+    today = today or timezone.localdate()
+    if plan.status != 'ACTIVE':
+        return 0
+    lot = plan.lot
+    if lot.status != 'ACTIF':
+        plan.status = 'ENDED'
+        plan.last_message = "Salle terminée ou archivée : plan arrêté."
+        plan.save(update_fields=['status', 'last_message', 'updated_at'])
+        return 0
+    created = 0
+    carry = Decimal(plan.carry or 0)
+    for day in _days(plan, today):
+        if day >= lot.purchase_date and not Production.objects.filter(plan=plan, date=day).exists():
+            total = carry + Decimal(plan.daily_casiers)
+            n = int(total)  # partie entière ; le reste est reporté
+            carry = total - n
+            if n > 0:
+                try:
+                    with transaction.atomic():
+                        prod = Production.objects.create(
+                            lot=lot, date=day, casiers_produits=n, casiers_vendables=n, oeufs_casses=0,
+                            note='Production automatique', plan=plan, created_by=plan.created_by,
+                        )
+                    created += 1
+                    if plan.created_by is not None:
+                        from .models import ActivityLog
+                        ActivityLog.objects.create(
+                            user=plan.created_by, farm=lot.farm, lot=lot, action='Production automatique',
+                            module='Production', related_id=prod.id,
+                            description=f"Production auto du {day.strftime('%d/%m/%Y')} : {n} casiers ({lot.name})")
+                except IntegrityError:
+                    pass
+        plan.last_run_date = day
+    plan.carry = carry
+    if plan.end_date and today >= plan.end_date:
+        plan.status = 'ENDED'
+    plan.save(update_fields=['last_run_date', 'carry', 'status', 'updated_at'])
+    return created
+
+
 def run_all(today=None):
-    """Plans de distribution actifs. (Les charges journalières ne servent qu'à
-    l'analyse du jour : elles ne créent rien.)"""
-    from .models import FeedPlan
+    """Plans de distribution et de production actifs. (Les charges journalières
+    ne servent qu'à l'analyse du jour : elles ne créent rien.)"""
+    from .models import FeedPlan, ProductionPlan
     created = 0
     for plan in FeedPlan.objects.filter(status='ACTIVE').select_related('lot', 'lot__farm', 'farm'):
         try:
             created += run_feed_plan(plan, today)
         except Exception as exc:  # un plan en erreur ne bloque pas les autres
-            print(f"[auto] plan #{plan.id} : {exc}")
+            print(f"[auto] plan distribution #{plan.id} : {exc}")
+    for plan in ProductionPlan.objects.filter(status='ACTIVE').select_related('lot', 'lot__farm', 'farm'):
+        try:
+            created += run_production_plan(plan, today)
+        except Exception as exc:
+            print(f"[auto] plan production #{plan.id} : {exc}")
     return created

@@ -87,3 +87,13 @@ class FeedPlanAdmin(admin.ModelAdmin):
 class RecurringChargeAdmin(admin.ModelAdmin):
     list_display = ('description', 'farm', 'lot', 'amount', 'start_date', 'end_date', 'status')
     list_filter = ('status', 'farm')
+
+
+
+from .models import ProductionPlan  # noqa: E402
+
+
+@admin.register(ProductionPlan)
+class ProductionPlanAdmin(admin.ModelAdmin):
+    list_display = ('lot', 'daily_casiers', 'start_date', 'end_date', 'status', 'last_run_date')
+    list_filter = ('status', 'farm')

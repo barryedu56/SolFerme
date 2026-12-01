@@ -8,7 +8,7 @@ from .models import (
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
     HealthPurchase, HealthAlert, FeedPreparation, FeedPreparationIngredient,
     PreparedFeedInventory, Bonus, EmployeeRequest, LotExpense, EggConversion,
-    ContactMessage, StockAdjustment, FeedPlan, RecurringCharge,
+    ContactMessage, StockAdjustment, FeedPlan, RecurringCharge, ProductionPlan,
     compute_period_key, compute_period_label
 )
 
@@ -1302,6 +1302,15 @@ class StockAdjustmentSerializer(serializers.ModelSerializer):
         return data
 
 
+def _check_auto_status(serializer, data):
+    """Plans automatiques : seul ACTIVE / PAUSED se règle à la main (arrêt =
+    DELETE) ; un plan arrêté ne se modifie plus."""
+    if serializer.instance is not None and serializer.instance.status == 'ENDED':
+        raise serializers.ValidationError("Ce plan est arrêté : crée-en un nouveau.")
+    if 'status' in data and data['status'] not in ('ACTIVE', 'PAUSED'):
+        raise serializers.ValidationError("Statut possible : actif ou en pause.")
+
+
 class FeedPlanSerializer(serializers.ModelSerializer):
     lot_name = serializers.ReadOnlyField(source='lot.name')
 
@@ -1312,6 +1321,7 @@ class FeedPlanSerializer(serializers.ModelSerializer):
         read_only_fields = ['farm', 'last_run_date', 'last_message', 'created_at']
 
     def validate(self, data):
+        _check_auto_status(self, data)
         user = self.context['request'].user
         lot = data.get('lot', self.instance.lot if self.instance else None)
         if lot is None or lot.farm.owner_id != user.id:
@@ -1374,4 +1384,39 @@ class RecurringChargeSerializer(serializers.ModelSerializer):
         end = data.get('end_date', self.instance.end_date if self.instance else None)
         if start and end and end < start:
             raise serializers.ValidationError("La date de fin doit être après la date de début.")
+        return data
+
+
+class ProductionPlanSerializer(serializers.ModelSerializer):
+    lot_name = serializers.ReadOnlyField(source='lot.name')
+
+    class Meta:
+        model = ProductionPlan
+        fields = ['id', 'farm', 'lot', 'lot_name', 'daily_casiers', 'start_date', 'end_date', 'status',
+                  'last_run_date', 'last_message', 'created_at']
+        read_only_fields = ['farm', 'last_run_date', 'last_message', 'created_at']
+
+    def validate(self, data):
+        _check_auto_status(self, data)
+        user = self.context['request'].user
+        lot = data.get('lot', self.instance.lot if self.instance else None)
+        if lot is None or lot.farm.owner_id != user.id:
+            raise serializers.ValidationError("Choisis une de tes salles.")
+        if lot.status != 'ACTIF':
+            raise serializers.ValidationError("Cette salle n'est pas active.")
+        qty = data.get('daily_casiers', self.instance.daily_casiers if self.instance else None)
+        if qty is None or qty <= 0:
+            raise serializers.ValidationError("Le nombre de casiers par jour doit être supérieur à 0.")
+        if lot.current_quantity and float(qty) * 30 > lot.current_quantity:
+            raise serializers.ValidationError(
+                f"{qty} casiers = {int(float(qty) * 30)} œufs par jour : plus que les {lot.current_quantity} poules de la salle.")
+        start = data.get('start_date', self.instance.start_date if self.instance else None)
+        end = data.get('end_date', self.instance.end_date if self.instance else None)
+        if start and start < lot.purchase_date:
+            raise serializers.ValidationError("Le plan ne peut pas commencer avant l'arrivée des poules.")
+        if start and end and end < start:
+            raise serializers.ValidationError("La date de fin doit être après la date de début.")
+        if self.instance is None and ProductionPlan.objects.filter(lot=lot, status__in=['ACTIVE', 'PAUSED']).exists():
+            raise serializers.ValidationError("Cette salle a déjà une production automatique : modifie-la plutôt.")
+        data['farm'] = lot.farm
         return data

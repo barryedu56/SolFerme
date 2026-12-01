@@ -136,6 +136,16 @@ class Production(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='productions_created')
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
+    # Créée automatiquement par un plan de production (voir ProductionPlan).
+    plan = models.ForeignKey('ProductionPlan', on_delete=models.SET_NULL, null=True, blank=True, related_name='productions')
+
+    class Meta:
+        constraints = [
+            # Une production automatique par plan et par jour ; annulée à la main,
+            # elle n'est jamais recréée.
+            models.UniqueConstraint(fields=['plan', 'date'], condition=models.Q(plan__isnull=False),
+                                    name='unique_production_plan_day'),
+        ]
 
 
 class Sale(models.Model):
@@ -389,6 +399,28 @@ class FeedPlan(models.Model):
 
     def __str__(self):
         return f"{self.lot.name} : {self.daily_qty_kg} kg/j de {self.feed_name}"
+
+
+class ProductionPlan(models.Model):
+    """Production automatique : chaque jour, `daily_casiers` casiers ramassés
+    sont enregistrés pour le lot (vendables). Les décimales sont reportées
+    (`carry`) : 17,5/j → 17 puis 18… la moyenne reste juste. Modifiable
+    (la ponte monte/baisse), en pause ou arrêtée. Commande `run_auto_operations`."""
+    farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='production_plans')
+    lot = models.ForeignKey(Lot, on_delete=models.CASCADE, related_name='production_plans')
+    daily_casiers = models.DecimalField(max_digits=8, decimal_places=2)
+    start_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=AUTO_STATUS, default='ACTIVE')
+    last_run_date = models.DateField(null=True, blank=True)
+    carry = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    last_message = models.CharField(max_length=255, blank=True, default='')
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.lot.name} : {self.daily_casiers} casiers/j"
 
 
 class RecurringCharge(models.Model):

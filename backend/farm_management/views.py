@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.decorators import action
 from rest_framework.views import APIView
 from .models import (
-    StockAdjustment, FeedPlan, RecurringCharge,
+    StockAdjustment, FeedPlan, RecurringCharge, ProductionPlan,
     User, Farm, FarmUser, Lot, Production, Sale, SalePayment, Feed, HealthRecord,
     ChickenMovement, Employee, Expense, Reminder, Payroll, Attendance,
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
@@ -18,6 +18,7 @@ from .models import (
 )
 from .serializers import (
     StockAdjustmentSerializer, validate_stock_adjustment, FeedPlanSerializer, RecurringChargeSerializer,
+    ProductionPlanSerializer,
     UserSerializer, FarmSerializer, FarmUserSerializer, LotSerializer,
     ProductionSerializer, SaleSerializer, SalePaymentSerializer, FeedSerializer, HealthRecordSerializer,
     ChickenMovementSerializer, EmployeeSerializer, ExpenseSerializer,
@@ -31,7 +32,7 @@ from .serializers import (
 
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.throttling import ScopedRateThrottle
-from datetime import datetime, date as _date_cls
+from datetime import datetime, date as _date_cls, timedelta as datetime_timedelta
 
 
 def _log_date(business_date):
@@ -3352,7 +3353,14 @@ class _AutoOperationViewSet(viewsets.ModelViewSet):
         self.run(instance)  # effet immédiat : les jours dus sont traités tout de suite
 
     def perform_update(self, serializer):
+        was_paused = serializer.instance.status == 'PAUSED'
         instance = serializer.save()
+        if was_paused and instance.status == 'ACTIVE' and hasattr(instance, 'last_run_date'):
+            # Reprise après une pause : les jours de pause ne sont PAS rattrapés.
+            yesterday = timezone.localdate() - datetime_timedelta(days=1)
+            if instance.last_run_date is None or instance.last_run_date < yesterday:
+                instance.last_run_date = max(yesterday, instance.start_date - datetime_timedelta(days=1))
+                instance.save(update_fields=['last_run_date', 'updated_at'])
         self.run(instance)
 
     def destroy(self, request, *args, **kwargs):
@@ -3373,6 +3381,15 @@ class FeedPlanViewSet(_AutoOperationViewSet):
     def run(self, instance):
         from .automation import run_feed_plan
         run_feed_plan(instance)
+
+
+class ProductionPlanViewSet(_AutoOperationViewSet):
+    model = ProductionPlan
+    serializer_class = ProductionPlanSerializer
+
+    def run(self, instance):
+        from .automation import run_production_plan
+        run_production_plan(instance)
 
 
 class RecurringChargeViewSet(_AutoOperationViewSet):

@@ -49,7 +49,7 @@ def _prepared_stock_for(lot, feed_name):
 
 def build_daily_sheet(lot, day, include_money=True):
     from .models import (Production, EggConversion, Feed, HealthRecord, ChickenMovement, Sale, Expense,
-                         FeedPlan, RecurringCharge, Lot)
+                         FeedPlan, RecurringCharge, Lot, ProductionPlan)
 
     birds = lot.current_quantity or 0
 
@@ -61,6 +61,7 @@ def build_daily_sheet(lot, day, include_money=True):
                                               to_state='VENDABLE').aggregate(t=Sum('quantity'))['t'] or 0
     casses = prods.aggregate(t=Sum('oeufs_casses'))['t'] or 0
     ponte = round(casiers * OEUFS_PAR_CASIER * 100 / birds, 1) if birds else None
+    auto_production = prods.filter(plan__isnull=False).exists()
 
     # ── Alimentation ──
     feeds = sorted(Feed.objects.filter(lot=lot, date=day, status='ACTIVE'),
@@ -164,7 +165,13 @@ def build_daily_sheet(lot, day, include_money=True):
     sheet = {
         'date': day, 'lot': {'id': lot.id, 'name': lot.name, 'farm': lot.farm_id, 'farm_name': lot.farm.name,
                              'birds': birds, 'purchase_date': lot.purchase_date},
-        'production': {'casiers': casiers, 'vendables': vendables, 'oeufs_casses': casses, 'ponte_pct': ponte},
+        'production': {'casiers': casiers, 'vendables': vendables, 'oeufs_casses': casses, 'ponte_pct': ponte,
+                       'auto': auto_production},
+        'production_plans': [
+            {'id': p.id, 'daily_casiers': _f(p.daily_casiers), 'start_date': p.start_date, 'end_date': p.end_date,
+             'status': p.status, 'last_message': p.last_message}
+            for p in ProductionPlan.objects.filter(lot=lot, status__in=['ACTIVE', 'PAUSED']).order_by('-created_at')
+        ],
         'feeds': feed_rows, 'feed_kg': feed_kg,
         'health': health_rows, 'movements': movements, 'sales': sales_rows,
         'expenses': {'lot': lot_expenses, 'common': common_expenses},
