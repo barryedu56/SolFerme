@@ -3134,6 +3134,44 @@ class FeedPreparationViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
     serializer_class = FeedPreparationSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    @action(detail=True, methods=['get'], url_path='cost')
+    def cost(self, request, pk=None):
+        """Analyse du coût d'un mélange (détail par ingrédient). Lecture seule,
+        sans effet Finance. Réservé au propriétaire (montants)."""
+        if request.user.role != 'PROPRIETAIRE':
+            raise PermissionDenied("Analyse réservée au propriétaire.")
+        from decimal import Decimal
+        from .costing import material_unit_cost, compute_preparation_cost
+        prep = self.get_object()
+        compute_preparation_cost(prep)
+        prep.refresh_from_db()
+        rows = []
+        for ing in prep.ingredients.all().order_by('id'):
+            unit = material_unit_cost(prep.farm, ing.material_name, prep.date)
+            qty = Decimal(ing.quantity_used_kg)
+            rows.append({
+                'material_name': ing.material_name,
+                'quantity_kg': float(qty),
+                'unit_cost': round(float(unit), 2) if unit is not None else None,
+                'cost': round(float(unit * qty), 2) if unit is not None else None,
+                'share_pct': None,
+            })
+        ing_total = float(prep.ingredients_cost or 0)
+        for r in rows:
+            if r['cost'] is not None and ing_total:
+                r['share_pct'] = round(r['cost'] * 100 / ing_total, 1)
+        return Response({
+            'id': prep.id, 'feed_name': prep.feed_name, 'date': prep.date,
+            'lot': prep.lot_id, 'lot_name': prep.lot.name if prep.lot else None, 'farm_name': prep.farm.name,
+            'quantity_produced_kg': float(prep.quantity_produced_kg),
+            'ingredients': rows,
+            'ingredients_cost': ing_total,
+            'extra_cost': float(prep.extra_cost or 0),
+            'total_cost': float(prep.total_cost or 0),
+            'cost_per_kg': float(prep.cost_per_kg or 0),
+            'cost_complete': prep.cost_complete,
+        })
+
     def get_queryset(self):
         user = self.request.user
         if user.role == 'PROPRIETAIRE':
@@ -3283,7 +3321,7 @@ class StockAdjustmentViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
 
 class _AutoOperationViewSet(viewsets.ModelViewSet):
     """Base commune : propriétaire seul en écriture ; « supprimer » = arrêter
-    (status ENDED), l'historique déjà créé est conservé."""
+    (status ENDED + date de fin), l'historique est conservé."""
     model = None
 
     def get_permissions(self):
@@ -3320,7 +3358,11 @@ class _AutoOperationViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         instance.status = 'ENDED'
-        instance.save(update_fields=['status', 'updated_at'])
+        # La date de fin garde la trace de la période (analyse des jours passés).
+        today = timezone.localdate()
+        if instance.end_date is None or instance.end_date > today:
+            instance.end_date = max(today, instance.start_date)
+        instance.save(update_fields=['status', 'end_date', 'updated_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -3338,5 +3380,4 @@ class RecurringChargeViewSet(_AutoOperationViewSet):
     serializer_class = RecurringChargeSerializer
 
     def run(self, instance):
-        from .automation import run_recurring_charge
-        run_recurring_charge(instance)
+        pass  # analyse uniquement : rien à créer

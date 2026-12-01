@@ -63,8 +63,10 @@ def build_daily_sheet(lot, day, include_money=True):
     ponte = round(casiers * OEUFS_PAR_CASIER * 100 / birds, 1) if birds else None
 
     # ── Alimentation ──
-    feeds = list(Feed.objects.filter(lot=lot, date=day, status='ACTIVE').order_by('id'))
+    feeds = sorted(Feed.objects.filter(lot=lot, date=day, status='ACTIVE'),
+                   key=lambda f: (f.time is None, f.time or datetime.time(0), f.id))
     feed_rows = [{'id': f.id, 'feed_type': f.feed_type, 'quantity_kg': _f(f.quantity_kg), 'cost': _f(f.cost),
+                  'time': f.time.strftime('%H:%M') if f.time else None,
                   'auto': f.plan_id is not None} for f in feeds]
     feed_kg = sum(r['quantity_kg'] for r in feed_rows)
     feed_cost = sum(r['cost'] for r in feed_rows)
@@ -88,32 +90,46 @@ def build_daily_sheet(lot, day, include_money=True):
     sales_rows = [{'id': s.id, 'product_type': s.product_type, 'quantity': s.quantity, 'total': _f(s.total_amount),
                    'paid': _f(s.amount_paid)} for s in sales]
 
-    # ── Dépenses du jour ──
-    # Exclues : achats (le stock acheté n'est pas consommé ce jour-là ; la
-    # consommation est comptée via le coût des distributions) et frais de
-    # préparation (déjà dans le coût des mélanges).
+    # ── Dépenses réelles du jour (Finance) ──
+    # Exclus : achats (le stock acheté n'est pas consommé ce jour-là ; la
+    # consommation est comptée via le coût des distributions).
     day_expenses = Expense.objects.filter(farm=lot.farm, date=day, status='ACTIVE').filter(
-        feed_purchase_origin__isnull=True, health_purchase_origin__isnull=True,
-        feed_preparation_origin__isnull=True)
-    lot_expenses = [{'id': e.id, 'description': e.description, 'category': e.category, 'amount': _f(e.amount),
-                     'auto': e.recurring_id is not None} for e in day_expenses.filter(lot=lot)]
-    common_expenses = [{'id': e.id, 'description': e.description, 'category': e.category, 'amount': _f(e.amount),
-                        'auto': e.recurring_id is not None} for e in day_expenses.filter(lot__isnull=True)]
+        feed_purchase_origin__isnull=True, health_purchase_origin__isnull=True)
+    lot_expenses = [{'id': e.id, 'description': e.description, 'category': e.category, 'amount': _f(e.amount)}
+                    for e in day_expenses.filter(lot=lot)]
+    common_expenses = [{'id': e.id, 'description': e.description, 'category': e.category, 'amount': _f(e.amount)}
+                       for e in day_expenses.filter(lot__isnull=True)]
     farm_birds = Lot.objects.filter(farm=lot.farm, status='ACTIF').aggregate(t=Sum('current_quantity'))['t'] or 0
     share = (birds / farm_birds) if farm_birds else 0
     lot_exp_total = sum(e['amount'] for e in lot_expenses)
     common_total = sum(e['amount'] for e in common_expenses)
     common_share = round(common_total * share, 2)
 
+    # ── Charges journalières (ANALYSE seulement, jamais en Finance) ──
+    from django.db.models import Q
+    active_charges = RecurringCharge.objects.filter(farm=lot.farm, start_date__lte=day).filter(
+        Q(end_date__isnull=True) | Q(end_date__gte=day)).exclude(status='PAUSED')
+    charge_rows = []
+    charges_cost = 0.0
+    for c in active_charges:
+        if c.lot_id not in (None, lot.id):
+            continue
+        part = _f(c.amount) if c.lot_id == lot.id else round(_f(c.amount) * share, 2)
+        charges_cost += part
+        charge_rows.append({'id': c.id, 'description': c.description, 'amount': _f(c.amount),
+                            'counted': part, 'common': c.lot_id is None})
+
     # ── Analyse (estimation, hors Finance) ──
     price = _reference_egg_price(lot, day)
     revenue = round(float(price) * vendables, 2) if price is not None else None
-    total_cost = round(feed_cost + health_cost + lot_exp_total + common_share, 2)
+    total_cost = round(feed_cost + health_cost + lot_exp_total + common_share + charges_cost, 2)
     analysis = {
         'egg_price': round(float(price), 2) if price is not None else None,
         'revenue_estimate': revenue,
         'feed_cost': round(feed_cost, 2),
         'health_cost': round(health_cost, 2),
+        'daily_charges': round(charges_cost, 2),
+        'daily_charges_detail': charge_rows,
         'lot_expenses': round(lot_exp_total, 2),
         'common_expenses_share': common_share,
         'common_share_pct': round(share * 100, 1),
@@ -127,13 +143,13 @@ def build_daily_sheet(lot, day, include_money=True):
     plans = []
     for p in FeedPlan.objects.filter(lot=lot, status__in=['ACTIVE', 'PAUSED']).order_by('-created_at'):
         stock = _prepared_stock_for(lot, p.feed_name)
-        plans.append({'id': p.id, 'feed_name': p.feed_name, 'daily_qty_kg': _f(p.daily_qty_kg),
+        plans.append({'id': p.id, 'feed_name': p.feed_name, 'daily_qty_kg': _f(p.daily_qty_kg), 'times': p.times,
                       'start_date': p.start_date, 'end_date': p.end_date, 'status': p.status,
                       'last_message': p.last_message, 'stock_kg': stock,
                       'days_left': int(stock // float(p.daily_qty_kg)) if p.daily_qty_kg else None})
     charges = [{'id': c.id, 'description': c.description, 'category': c.category, 'amount': _f(c.amount),
                 'lot': c.lot_id, 'start_date': c.start_date, 'end_date': c.end_date, 'status': c.status}
-               for c in RecurringCharge.objects.filter(farm=lot.farm, status__in=['ACTIVE', 'PAUSED']).order_by('-created_at')
+               for c in RecurringCharge.objects.filter(farm=lot.farm, status='ACTIVE').order_by('-created_at')
                if c.lot_id in (None, lot.id)]
 
     # ── Tendance 7 jours (ponte, aliment) ──

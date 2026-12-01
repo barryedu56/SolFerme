@@ -67,9 +67,31 @@ class AutomationTestCase(TestCase):
         p.refresh_from_db()
         self.assertEqual(p.status, 'ENDED')
 
+    def test_two_distributions_per_day_split_quantity(self):
+        p = self.plan(start=TODAY, qty=100)
+        p.times = '07:00,16:00'; p.save()
+        from datetime import time
+        self.assertEqual(run_feed_plan(p, TODAY, now_time=time(12, 0)), 1)   # 16:00 pas encore arrivée
+        p.refresh_from_db()
+        self.assertIsNone(p.last_run_date)                                     # journée pas finie
+        self.assertEqual(run_feed_plan(p, TODAY, now_time=time(17, 0)), 1)
+        feeds = list(Feed.objects.filter(plan=p).order_by('time'))
+        self.assertEqual([str(f.time)[:5] for f in feeds], ['07:00', '16:00'])
+        self.assertEqual([float(f.quantity_kg) for f in feeds], [50.0, 50.0])
+        self.assertEqual(self.stock(), 250)
+
+    def test_times_validation(self):
+        bad = self.api.post('/api/feed-plans/', {'lot': self.lot.id, 'feed_name': 'Ponte', 'daily_qty_kg': 100,
+                                                 'times': '25:00', 'start_date': str(date.today())}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        ok = self.api.post('/api/feed-plans/', {'lot': self.lot.id, 'feed_name': 'Ponte', 'daily_qty_kg': 100,
+                                                'times': '16h00, 7:30', 'start_date': str(date.today() + timedelta(days=1))}, format='json')
+        self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertEqual(ok.data['times'], '07:30,16:00')
+
     def test_api_create_runs_immediately_and_stop(self):
         r = self.api.post('/api/feed-plans/', {'lot': self.lot.id, 'feed_name': 'Ponte', 'daily_qty_kg': 100,
-                                               'start_date': str(date.today())}, format='json')
+                                               'times': '00:00', 'start_date': str(date.today())}, format='json')
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual(Feed.objects.filter(plan_id=r.data['id']).count(), 1)
         self.assertEqual(self.api.delete(f"/api/feed-plans/{r.data['id']}/").status_code, 204)
@@ -78,18 +100,16 @@ class AutomationTestCase(TestCase):
                                                'start_date': str(date.today())}, format='json')
         self.assertEqual(r.status_code, 400)
 
-    def test_recurring_charge_creates_daily_expenses_in_finance(self):
+    def test_recurring_charge_creates_no_expense(self):
+        n = Expense.objects.count()
         r = self.api.post('/api/recurring-charges/', {'farm': self.farm.id, 'lot': self.lot.id,
                                                       'category': "Main d'œuvre", 'description': 'Salaire employés',
                                                       'amount': 100000, 'start_date': str(date.today() - timedelta(days=2))},
                           format='json')
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(Expense.objects.filter(recurring_id=r.data['id']).count(), 3)
         run_all()
-        self.assertEqual(Expense.objects.filter(recurring_id=r.data['id']).count(), 3)  # pas de doublon
-        # period=day : les graphiques « semaine » utilisent TruncDate sur un DateField,
-        # non supporté par SQLite (tests) — sans rapport avec ce test.
-        other = self.api.get(f'/api/farms/statistics/?lot={self.lot.id}&period=day').data['summary']['total_other_expenses']
-        self.assertEqual(other, 300000)
+        self.assertEqual(Expense.objects.count(), n)  # analyse seulement
         self.api.delete(f"/api/recurring-charges/{r.data['id']}/")
-        self.assertEqual(RecurringCharge.objects.get(id=r.data['id']).status, 'ENDED')
+        c = RecurringCharge.objects.get(id=r.data['id'])
+        self.assertEqual(c.status, 'ENDED')
+        self.assertEqual(c.end_date, date.today())

@@ -1307,7 +1307,7 @@ class FeedPlanSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FeedPlan
-        fields = ['id', 'farm', 'lot', 'lot_name', 'feed_name', 'daily_qty_kg', 'start_date', 'end_date',
+        fields = ['id', 'farm', 'lot', 'lot_name', 'feed_name', 'daily_qty_kg', 'times', 'start_date', 'end_date',
                   'status', 'last_run_date', 'last_message', 'created_at']
         read_only_fields = ['farm', 'last_run_date', 'last_message', 'created_at']
 
@@ -1332,6 +1332,20 @@ class FeedPlanSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(f"Aucun mélange « {name} » dans cette ferme : prépare-le d'abord.")
         if 'feed_name' in data:
             data['feed_name'] = name
+        if 'times' in data:
+            import re as _re
+            parts = [p.strip() for p in (data['times'] or '').split(',') if p.strip()]
+            if not parts:
+                raise serializers.ValidationError("Indique au moins une heure de distribution.")
+            if len(parts) > 6:
+                raise serializers.ValidationError("6 distributions par jour au maximum.")
+            clean = set()
+            for p in parts:
+                m = _re.fullmatch(r'([01]?\d|2[0-3])[:hH]([0-5]\d)', p)
+                if not m:
+                    raise serializers.ValidationError(f"Heure invalide : « {p} » (format 07:30).")
+                clean.add(f"{int(m.group(1)):02d}:{m.group(2)}")
+            data['times'] = ','.join(sorted(clean))
         data['farm'] = lot.farm
         return data
 
@@ -1342,8 +1356,8 @@ class RecurringChargeSerializer(serializers.ModelSerializer):
     class Meta:
         model = RecurringCharge
         fields = ['id', 'farm', 'lot', 'lot_name', 'category', 'description', 'amount', 'start_date', 'end_date',
-                  'status', 'last_run_date', 'created_at']
-        read_only_fields = ['last_run_date', 'created_at']
+                  'status', 'created_at']
+        read_only_fields = ['created_at']
 
     def validate(self, data):
         user = self.context['request'].user

@@ -73,17 +73,23 @@ class CostingTestCase(TestCase):
         self.api.post('/api/feeds/', {'lot': self.lot.id, 'date': '2026-11-14', 'feed_type': 'Mélange ponte',
                                       'quantity_kg': 100, 'cost': 0}, format='json')
         after = self.api.get(f'/api/farms/statistics/?farm={self.farm.id}').data['summary']['total_expenses']
-        # Seuls les 160 000 de frais de préparation (payés) s'ajoutent ; ni le coût
-        # des ingrédients (déjà payés à l'achat) ni celui de la distribution.
-        self.assertEqual(after - before, 160000)
+        # Analyse uniquement : ni le coût du mélange, ni ses frais de préparation,
+        # ni celui de la distribution ne s'ajoutent à la Finance.
+        self.assertEqual(after - before, 0)
 
-    def test_cancel_mix_cancels_its_fee_expense(self):
+    def test_preparation_fees_create_no_expense(self):
+        n = Expense.objects.count()
+        self.make_mix(extra_cost=160000)
+        self.assertEqual(Expense.objects.count(), n)
+
+    def test_cost_breakdown_endpoint(self):
         r = self.make_mix()
-        prep = FeedPreparation.objects.get(id=r.data['id'])
-        self.assertEqual(prep.expense.status, 'ACTIVE')
-        self.assertEqual(self.api.delete(f"/api/feed-preparations/{prep.id}/").status_code, 204)
-        prep.refresh_from_db()
-        self.assertEqual(prep.expense.status, 'ANNULEE')
+        b = self.api.get(f"/api/feed-preparations/{r.data['id']}/cost/").data
+        mais = next(x for x in b['ingredients'] if x['material_name'] == 'Maïs')
+        self.assertEqual(mais['unit_cost'], 2700)
+        self.assertEqual(mais['cost'], 1620000)
+        self.assertEqual(b['extra_cost'], 160000)
+        self.assertEqual(b['cost_per_kg'], 4504)
 
     def test_price_change_updates_mix_and_distribution(self):
         self.make_mix(extra_cost=0)

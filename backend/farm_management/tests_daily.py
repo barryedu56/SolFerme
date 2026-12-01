@@ -32,7 +32,7 @@ class DailySheetTestCase(TestCase):
         Sale.objects.create(lot=self.lot, date=d0, product_type='NORMAL', quantity=10, unit_price=40000,
                             total_amount=400000, amount_paid=400000)
         self.api.post('/api/feed-plans/', {'lot': self.lot.id, 'feed_name': 'Ponte', 'daily_qty_kg': 100,
-                                           'start_date': str(self.day)}, format='json')
+                                           'times': '00:00', 'start_date': str(self.day)}, format='json')
         self.api.post('/api/recurring-charges/', {'farm': self.farm.id, 'lot': self.lot.id, 'category': "Main d'œuvre",
                                                   'description': 'Salaire employés', 'amount': 100000,
                                                   'start_date': str(self.day)}, format='json')
@@ -51,7 +51,9 @@ class DailySheetTestCase(TestCase):
         self.assertTrue(s['feeds'][0]['auto'])
         a = s['analysis']
         self.assertEqual(a['feed_cost'], 450400)                          # 100 kg × 4 504
-        self.assertEqual(a['lot_expenses'], 100000)                       # salaire automatique
+        self.assertEqual(a['lot_expenses'], 0)                            # aucune dépense réelle
+        self.assertEqual(a['daily_charges'], 100000)                      # salaire : analyse seulement
+        self.assertEqual(s['feeds'][0]['time'], '00:00')
         self.assertEqual(a['egg_price'], 40000)
         self.assertEqual(a['revenue_estimate'], 680000)                   # 17 × 40 000
         self.assertEqual(a['total_cost'], 550400)

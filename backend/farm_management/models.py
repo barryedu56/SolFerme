@@ -178,15 +178,17 @@ class Feed(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='feeds_created')
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
+    # Heure de la distribution (on peut distribuer plusieurs fois par jour).
+    time = models.TimeField(null=True, blank=True)
     # Créée automatiquement par un plan de distribution (voir FeedPlan).
     plan = models.ForeignKey('FeedPlan', on_delete=models.SET_NULL, null=True, blank=True, related_name='feeds')
 
     class Meta:
         constraints = [
-            # Un plan ne distribue qu'une fois par jour ; une distribution auto
-            # ANNULÉE à la main n'est donc jamais recréée.
-            models.UniqueConstraint(fields=['plan', 'date'], condition=models.Q(plan__isnull=False),
-                                    name='unique_feed_plan_day'),
+            # Un plan ne distribue qu'une fois par jour ET par heure ; une
+            # distribution auto ANNULÉE à la main n'est donc jamais recréée.
+            models.UniqueConstraint(fields=['plan', 'date', 'time'], condition=models.Q(plan__isnull=False),
+                                    name='unique_feed_plan_slot'),
         ]
 
 class HealthRecord(models.Model):
@@ -249,20 +251,12 @@ class Expense(models.Model):
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='expenses')
     # Salle concernée (facultatif). NULL = dépense commune à toute la ferme.
     lot = models.ForeignKey('Lot', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
-    # Créée automatiquement par une charge journalière (voir RecurringCharge).
-    recurring = models.ForeignKey('RecurringCharge', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
     category = models.CharField(max_length=255)
     description = models.TextField()
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     date = models.DateField()
     status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='expenses_created')
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=['recurring', 'date'], condition=models.Q(recurring__isnull=False),
-                                    name='unique_recurring_charge_day'),
-        ]
 
 class FeedInventory(models.Model):
     # Stock de matières premières — désormais au niveau FERME (stock général).
@@ -299,9 +293,9 @@ class FeedPreparation(models.Model):
     status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
-    # Frais de préparation PAYÉS (machine, fret…) : dépense réelle → Finance.
+    # Frais de préparation (machine, fret…) : ANALYSE uniquement — entrent dans
+    # le coût du mélange, ne créent AUCUNE dépense en Finance.
     extra_cost = models.DecimalField(max_digits=15, decimal_places=2, default=0)
-    expense = models.OneToOneField(Expense, on_delete=models.SET_NULL, null=True, blank=True, related_name='feed_preparation_origin')
     # ── Coût calculé (ANALYSE, sans effet sur la Finance) — voir costing.py ──
     # ingrédients pris au stock × coût moyen au kg (frais d'achat compris).
     ingredients_cost = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
@@ -374,12 +368,16 @@ AUTO_STATUS = (('ACTIVE', 'Actif'), ('PAUSED', 'En pause'), ('ENDED', 'Terminé'
 
 class FeedPlan(models.Model):
     """Distribution automatique : chaque jour, `daily_qty_kg` de l'aliment préparé
-    `feed_name` est distribué au lot (une Feed créée par jour, stock décrémenté).
-    Exécuté par la commande `run_auto_operations` (scheduler, toutes les 10 min)."""
+    `feed_name` est distribué au lot, réparti à parts égales entre les heures de
+    `times` (« 07:00,16:00 » = deux distributions). Une Feed par heure, créée
+    quand l'heure est passée ; stock décrémenté. Commande `run_auto_operations`
+    (scheduler, toutes les 10 min)."""
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='feed_plans')
     lot = models.ForeignKey(Lot, on_delete=models.CASCADE, related_name='feed_plans')
     feed_name = models.CharField(max_length=255)
     daily_qty_kg = models.DecimalField(max_digits=10, decimal_places=2)
+    # Heures de distribution, « HH:MM » séparées par des virgules.
+    times = models.CharField(max_length=60, default='07:00')
     start_date = models.DateField()
     end_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=AUTO_STATUS, default='ACTIVE')
@@ -394,8 +392,10 @@ class FeedPlan(models.Model):
 
 
 class RecurringCharge(models.Model):
-    """Charge journalière automatique (salaire, gardiennage…) : une dépense RÉELLE
-    (Expense) est créée chaque jour — elle compte donc en Finance."""
+    """Charge journalière (salaire, gardiennage…) pour l'ANALYSE du jour
+    uniquement : ne crée AUCUNE dépense en Finance. Active du `start_date` au
+    `end_date` (fixé à l'arrêt) ; `lot` vide = commune à la ferme (répartie au
+    prorata des poules dans l'analyse de chaque salle)."""
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='recurring_charges')
     lot = models.ForeignKey(Lot, on_delete=models.SET_NULL, null=True, blank=True, related_name='recurring_charges')
     category = models.CharField(max_length=255)
@@ -404,7 +404,6 @@ class RecurringCharge(models.Model):
     start_date = models.DateField()
     end_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=AUTO_STATUS, default='ACTIVE')
-    last_run_date = models.DateField(null=True, blank=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
