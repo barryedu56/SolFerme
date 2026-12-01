@@ -237,6 +237,8 @@ class Employee(models.Model):
 
 class Expense(models.Model):
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='expenses')
+    # Salle concernée (facultatif). NULL = dépense commune à toute la ferme.
+    lot = models.ForeignKey('Lot', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
     category = models.CharField(max_length=255)
     description = models.TextField()
     amount = models.DecimalField(max_digits=10, decimal_places=2)

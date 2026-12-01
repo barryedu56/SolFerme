@@ -196,7 +196,7 @@ export const FinanceScreen = ({ navigation }: any) => {
           subtitle={t('finance.tracking')}
           large
           actions={[
-            { icon: 'add', onPress: () => navigation.navigate('AddExpense'), tint: theme.colors.text },
+            { icon: 'add', onPress: () => navigation.navigate('AddExpense', { farmId: selectedFarm || undefined, lotId: selectedLot || undefined }), tint: theme.colors.text },
             ...(userRole === 'PROPRIETAIRE' ? [{ icon: 'picture-as-pdf' as const, onPress: handleExportPDF, tint: theme.colors.primary }] : []),
           ]}
         />

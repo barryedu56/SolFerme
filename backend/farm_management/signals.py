@@ -275,6 +275,7 @@ def handle_feed_purchase_change(sender, instance, **kwargs):
     if instance.status == 'ACTIVE':
         expense_defaults = {
             'farm': instance.farm,
+            'lot': instance.lot,
             'category': 'ALIMENTATION',
             'description': f"Achat {instance.feed_type} - {instance.quantity_kg}kg",
             'amount': instance.total_price,
@@ -370,6 +371,7 @@ def _sync_preparation_expense(preparation):
     if prep.status == 'ACTIVE' and amount > 0:
         values = {
             'farm': prep.farm,
+            'lot': prep.lot,
             'category': 'ALIMENTATION',
             'description': f"Frais de préparation {prep.feed_name} - {prep.quantity_produced_kg}kg",
             'amount': amount,

@@ -992,6 +992,13 @@ class ExpenseSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['created_by']
 
+    def validate(self, data):
+        farm = data.get('farm', self.instance.farm if self.instance else None)
+        lot = data.get('lot', self.instance.lot if self.instance else None)
+        if lot is not None and farm is not None and lot.farm_id != farm.id:
+            raise serializers.ValidationError("Cette salle n'appartient pas à la ferme choisie.")
+        return data
+
 class ReminderSerializer(serializers.ModelSerializer):
     # 🔧 Sans ça, le frontend n'a que les ID (farm/lot) → cartes de rappel
     # affichant "Ferme #12" au lieu du nom réel pour un utilisateur normal.

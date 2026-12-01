@@ -356,6 +356,10 @@ class FarmViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
         productions_period = Production.objects.filter(lot__in=active_lots, date__gte=start_date.date(), status='ACTIVE')
         sales_period = Sale.objects.filter(lot__in=active_lots, date__gte=start_date.date(), status='ACTIVE')
         expenses_period = Expense.objects.filter(farm__in=farms, date__gte=start_date.date(), status='ACTIVE')
+        if lot_id:
+            # Vue d'UNE salle : seulement les dépenses rattachées à cette salle
+            # (les dépenses communes à la ferme restent dans la vue ferme).
+            expenses_period = expenses_period.filter(lot_id=lot_id)
         feeds_period = Feed.objects.filter(lot__in=active_lots, date__gte=start_date.date(), status='ACTIVE')
         movements_period = ChickenMovement.objects.filter(lot__in=active_lots, date__gte=start_date.date(), status='ACTIVE')
 
@@ -463,7 +467,10 @@ class FarmViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
         life_linked_ids.extend(FeedPurchase.objects.filter(farm__in=farms, expense__isnull=False).values_list('expense_id', flat=True))
         life_linked_ids.extend(HealthPurchase.objects.filter(farm__in=farms, expense__isnull=False).values_list('expense_id', flat=True))
         life_linked_ids.extend(Payroll.objects.filter(employee__farm__in=farms, expense__isnull=False).values_list('expense_id', flat=True))
-        life_standalone = Expense.objects.filter(farm__in=farms, status='ACTIVE').exclude(id__in=life_linked_ids).aggregate(total=Sum('amount'))['total'] or 0
+        life_expenses_qs = Expense.objects.filter(farm__in=farms, status='ACTIVE')
+        if lot_id:
+            life_expenses_qs = life_expenses_qs.filter(lot_id=lot_id)
+        life_standalone = life_expenses_qs.exclude(id__in=life_linked_ids).aggregate(total=Sum('amount'))['total'] or 0
 
         life_total_expenses = float(life_standalone) + float(life_lot_investment) + float(life_feed_cost) + float(life_health_cost) + float(life_payroll_cost)
         life_profit = float(life_revenues) - life_total_expenses

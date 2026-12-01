@@ -45,6 +45,22 @@ export const AddExpenseScreen = ({ route, navigation }: any) => {
   const [date, setDate] = useState(isEdit ? (item.date || new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0]);
   const [loading, setLoading] = useState(false);
 
+  // ── Ferme et salle concernées ──
+  // Fermes synchronisées uniquement (id serveur > 0) : une ferme créée hors-ligne
+  // a un id négatif que le serveur refuse.
+  const farms: any[] = useMemo(
+    () => (Array.isArray(userFarms) ? userFarms : []).filter((f: any) => Number(f?.id) > 0 && f.status !== 'ARCHIVE'),
+    [userFarms]
+  );
+  const initialFarm = Number(item?.farm ?? item?.farm_id ?? route.params?.farmId) || (farms.length === 1 ? Number(farms[0].id) : null);
+  const [farmId, setFarmId] = useState<number | null>(initialFarm || null);
+  const [lotId, setLotId] = useState<number | null>(Number(item?.lot ?? item?.lot_id ?? route.params?.lotId) || null);
+  const farmLots: any[] = useMemo(
+    () => (farms.find((f: any) => Number(f.id) === Number(farmId))?.lots || [])
+      .filter((l: any) => Number(l?.id) > 0 && l.status !== 'ARCHIVE'),
+    [farms, farmId]
+  );
+
   const handleSubmit = async () => {
     if (loading) return;
     if (!description || !amount) {
@@ -66,11 +82,13 @@ export const AddExpenseScreen = ({ route, navigation }: any) => {
     try {
       if (isEdit) {
         // Mode edition : PUT sur la depense existante
-        const payload = {
+        const payload: any = {
           category,
           description,
           amount: parsedAmount,
           date,
+          lot: lotId || null,
+          ...(farmId ? { farm: farmId } : {}),
         };
         await repositoryProvider.api.put(`/expenses/${item.id}/`, payload);
         const successMsg = `Depense mise a jour : ${description} — ${parsedAmount} GNF`;
@@ -88,20 +106,23 @@ export const AddExpenseScreen = ({ route, navigation }: any) => {
           return Number((synced || list[0]).id) || null;
         };
 
-        let farmId: number | null = null;
-        try {
-          const farmsRes = await repositoryProvider.api.get('/farms/');
-          const list = Array.isArray(farmsRes.data) ? farmsRes.data : (farmsRes.data?.results || []);
-          farmId = pickFarmId(list);
-        } catch (err) {
-          // API failed, fallback to context
+        // Ferme choisie dans le formulaire ; à défaut (aucune ferme listée), la
+        // première ferme synchronisée, comme avant.
+        let targetFarmId: number | null = farmId;
+        if (!targetFarmId) {
+          try {
+            const farmsRes = await repositoryProvider.api.get('/farms/');
+            const list = Array.isArray(farmsRes.data) ? farmsRes.data : (farmsRes.data?.results || []);
+            targetFarmId = pickFarmId(list);
+          } catch (err) {
+            // API failed, fallback to context
+          }
+        }
+        if (!targetFarmId && userFarms && userFarms.length > 0) {
+          targetFarmId = pickFarmId(userFarms);
         }
 
-        if (!farmId && userFarms && userFarms.length > 0) {
-          farmId = pickFarmId(userFarms);
-        }
-
-        if (!farmId) {
+        if (!targetFarmId) {
           const msg = t('expense.noFarmFound');
           if (Platform.OS === 'web') { toast.error(t('common.error'), msg); }
           else { Alert.alert(t('common.error'), msg); }
@@ -110,7 +131,8 @@ export const AddExpenseScreen = ({ route, navigation }: any) => {
         }
 
         const payload = {
-          farm: farmId,
+          farm: targetFarmId,
+          lot: targetFarmId === farmId ? (lotId || null) : null,
           category,
           description,
           amount: parsedAmount,
@@ -147,6 +169,49 @@ export const AddExpenseScreen = ({ route, navigation }: any) => {
 
         <ScrollView contentContainerStyle={[styles.scroll, styles.scrollDesktop]}>
           <Card style={styles.formCard}>
+            {farms.length > 0 && (
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>Ferme</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryScroll}>
+                  {farms.map((f: any) => (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[styles.categoryBtn, Number(farmId) === Number(f.id) && styles.categoryBtnActive]}
+                      onPress={() => { if (Number(farmId) !== Number(f.id)) { setFarmId(Number(f.id)); setLotId(null); } }}
+                    >
+                      <Text style={[styles.categoryText, Number(farmId) === Number(f.id) && styles.categoryTextActive]}>{f.name}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            {!!farmId && (
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>Salle concernée</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryScroll}>
+                  <TouchableOpacity
+                    style={[styles.categoryBtn, !lotId && styles.categoryBtnActive]}
+                    onPress={() => setLotId(null)}
+                  >
+                    <Text style={[styles.categoryText, !lotId && styles.categoryTextActive]}>Toute la ferme</Text>
+                  </TouchableOpacity>
+                  {farmLots.map((l: any) => (
+                    <TouchableOpacity
+                      key={l.id}
+                      style={[styles.categoryBtn, Number(lotId) === Number(l.id) && styles.categoryBtnActive]}
+                      onPress={() => setLotId(Number(l.id))}
+                    >
+                      <Text style={[styles.categoryText, Number(lotId) === Number(l.id) && styles.categoryTextActive]}>{l.name}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                  « Toute la ferme » pour une dépense commune (gardiennage, électricité…).
+                </Text>
+              </View>
+            )}
+
             <View style={styles.inputGroup}>
                <Text style={styles.label}>{t('expense.category')}</Text>
                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryScroll}>
