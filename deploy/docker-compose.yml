@@ -64,8 +64,8 @@ services:
       benef:
         aliases: [solferme-backend]
 
-  # Rappels : notifications push + marquage en retard, toutes les 10 minutes
-  # (remplace la tâche « always-on » de PythonAnywhere).
+  # Toutes les 10 minutes : rappels (notifications push + retards) puis
+  # opérations automatiques (distributions planifiées, charges journalières).
   scheduler:
     build: ../backend
     restart: unless-stopped
@@ -80,6 +80,7 @@ services:
       sh -c 'until python manage.py migrate --check >/dev/null 2>&1; do sleep 10; done;
       while true; do
         python manage.py process_reminders;
+        python manage.py run_auto_operations;
         sleep 600;
       done'
     depends_on:

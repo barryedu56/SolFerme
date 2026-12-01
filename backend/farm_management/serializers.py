@@ -8,7 +8,7 @@ from .models import (
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
     HealthPurchase, HealthAlert, FeedPreparation, FeedPreparationIngredient,
     PreparedFeedInventory, Bonus, EmployeeRequest, LotExpense, EggConversion,
-    ContactMessage, StockAdjustment,
+    ContactMessage, StockAdjustment, FeedPlan, RecurringCharge,
     compute_period_key, compute_period_label
 )
 
@@ -1299,4 +1299,65 @@ class StockAdjustmentSerializer(serializers.ModelSerializer):
             ok, err = validate_stock_adjustment(data['farm'], data['item_type'], name, data['date'], delta)
             if not ok:
                 raise serializers.ValidationError(err)
+        return data
+
+
+class FeedPlanSerializer(serializers.ModelSerializer):
+    lot_name = serializers.ReadOnlyField(source='lot.name')
+
+    class Meta:
+        model = FeedPlan
+        fields = ['id', 'farm', 'lot', 'lot_name', 'feed_name', 'daily_qty_kg', 'start_date', 'end_date',
+                  'status', 'last_run_date', 'last_message', 'created_at']
+        read_only_fields = ['farm', 'last_run_date', 'last_message', 'created_at']
+
+    def validate(self, data):
+        user = self.context['request'].user
+        lot = data.get('lot', self.instance.lot if self.instance else None)
+        if lot is None or lot.farm.owner_id != user.id:
+            raise serializers.ValidationError("Choisis une de tes salles.")
+        if lot.status != 'ACTIF':
+            raise serializers.ValidationError("Cette salle n'est pas active.")
+        qty = data.get('daily_qty_kg', self.instance.daily_qty_kg if self.instance else None)
+        if qty is None or qty <= 0:
+            raise serializers.ValidationError("La quantité par jour doit être supérieure à 0.")
+        start = data.get('start_date', self.instance.start_date if self.instance else None)
+        end = data.get('end_date', self.instance.end_date if self.instance else None)
+        if start and start < lot.purchase_date:
+            raise serializers.ValidationError("Le plan ne peut pas commencer avant l'arrivée des poules.")
+        if start and end and end < start:
+            raise serializers.ValidationError("La date de fin doit être après la date de début.")
+        name = (data.get('feed_name') or (self.instance.feed_name if self.instance else '')).strip()
+        if not FeedPreparation.objects.filter(farm=lot.farm, feed_name=name).exists():
+            raise serializers.ValidationError(f"Aucun mélange « {name} » dans cette ferme : prépare-le d'abord.")
+        if 'feed_name' in data:
+            data['feed_name'] = name
+        data['farm'] = lot.farm
+        return data
+
+
+class RecurringChargeSerializer(serializers.ModelSerializer):
+    lot_name = serializers.ReadOnlyField(source='lot.name')
+
+    class Meta:
+        model = RecurringCharge
+        fields = ['id', 'farm', 'lot', 'lot_name', 'category', 'description', 'amount', 'start_date', 'end_date',
+                  'status', 'last_run_date', 'created_at']
+        read_only_fields = ['last_run_date', 'created_at']
+
+    def validate(self, data):
+        user = self.context['request'].user
+        farm = data.get('farm', self.instance.farm if self.instance else None)
+        lot = data.get('lot', self.instance.lot if self.instance else None)
+        if farm is None or farm.owner_id != user.id:
+            raise serializers.ValidationError("Choisis une de tes fermes.")
+        if lot is not None and lot.farm_id != farm.id:
+            raise serializers.ValidationError("Cette salle n'appartient pas à la ferme choisie.")
+        amount = data.get('amount', self.instance.amount if self.instance else None)
+        if amount is None or amount <= 0:
+            raise serializers.ValidationError("Le montant doit être supérieur à 0.")
+        start = data.get('start_date', self.instance.start_date if self.instance else None)
+        end = data.get('end_date', self.instance.end_date if self.instance else None)
+        if start and end and end < start:
+            raise serializers.ValidationError("La date de fin doit être après la date de début.")
         return data

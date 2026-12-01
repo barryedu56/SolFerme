@@ -72,3 +72,18 @@ class StockAdjustmentAdmin(admin.ModelAdmin):
     list_display = ('date', 'farm', 'item_type', 'item_name', 'quantity_delta', 'reason', 'status', 'created_by')
     list_filter = ('item_type', 'status', 'farm')
     search_fields = ('item_name', 'reason')
+
+
+from .models import FeedPlan, RecurringCharge  # noqa: E402
+
+
+@admin.register(FeedPlan)
+class FeedPlanAdmin(admin.ModelAdmin):
+    list_display = ('lot', 'feed_name', 'daily_qty_kg', 'start_date', 'end_date', 'status', 'last_run_date', 'last_message')
+    list_filter = ('status', 'farm')
+
+
+@admin.register(RecurringCharge)
+class RecurringChargeAdmin(admin.ModelAdmin):
+    list_display = ('description', 'farm', 'lot', 'amount', 'start_date', 'end_date', 'status', 'last_run_date')
+    list_filter = ('status', 'farm')

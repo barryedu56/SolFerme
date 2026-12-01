@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.decorators import action
 from rest_framework.views import APIView
 from .models import (
-    StockAdjustment,
+    StockAdjustment, FeedPlan, RecurringCharge,
     User, Farm, FarmUser, Lot, Production, Sale, SalePayment, Feed, HealthRecord,
     ChickenMovement, Employee, Expense, Reminder, Payroll, Attendance,
     Task, ActivityLog, FeedInventory, HealthInventory, FeedPurchase,
@@ -17,7 +17,7 @@ from .models import (
     EmployeeRequest, PasswordResetCode, LotExpense, EggConversion, SyncIdempotencyKey
 )
 from .serializers import (
-    StockAdjustmentSerializer, validate_stock_adjustment,
+    StockAdjustmentSerializer, validate_stock_adjustment, FeedPlanSerializer, RecurringChargeSerializer,
     UserSerializer, FarmSerializer, FarmUserSerializer, LotSerializer,
     ProductionSerializer, SaleSerializer, SalePaymentSerializer, FeedSerializer, HealthRecordSerializer,
     ChickenMovementSerializer, EmployeeSerializer, ExpenseSerializer,
@@ -3265,3 +3265,65 @@ class StockAdjustmentViewSet(IdempotentCreateMixin, viewsets.ModelViewSet):
             description=f"Ajustement de {instance.quantity_delta} sur {instance.item_name} annulé",
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+
+class _AutoOperationViewSet(viewsets.ModelViewSet):
+    """Base commune : propriétaire seul en écriture ; « supprimer » = arrêter
+    (status ENDED), l'historique déjà créé est conservé."""
+    model = None
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [permissions.IsAuthenticated()]
+        return [permissions.IsAuthenticated(), IsProprietaire()]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role == 'PROPRIETAIRE':
+            qs = self.model.objects.filter(farm__owner=user)
+        else:
+            qs = self.model.objects.filter(farm__employees__user=user).distinct()
+        p = self.request.query_params
+        if p.get('farm'):
+            qs = qs.filter(farm_id=p['farm'])
+        if p.get('lot'):
+            qs = qs.filter(lot_id=p['lot'])
+        if p.get('status'):
+            qs = qs.filter(status=p['status'])
+        return qs.order_by('-created_at')
+
+    def run(self, instance):
+        raise NotImplementedError
+
+    def perform_create(self, serializer):
+        instance = serializer.save(created_by=self.request.user)
+        self.run(instance)  # effet immédiat : les jours dus sont traités tout de suite
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        self.run(instance)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        instance.status = 'ENDED'
+        instance.save(update_fields=['status', 'updated_at'])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class FeedPlanViewSet(_AutoOperationViewSet):
+    model = FeedPlan
+    serializer_class = FeedPlanSerializer
+
+    def run(self, instance):
+        from .automation import run_feed_plan
+        run_feed_plan(instance)
+
+
+class RecurringChargeViewSet(_AutoOperationViewSet):
+    model = RecurringCharge
+    serializer_class = RecurringChargeSerializer
+
+    def run(self, instance):
+        from .automation import run_recurring_charge
+        run_recurring_charge(instance)

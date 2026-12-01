@@ -178,6 +178,16 @@ class Feed(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='feeds_created')
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
+    # Créée automatiquement par un plan de distribution (voir FeedPlan).
+    plan = models.ForeignKey('FeedPlan', on_delete=models.SET_NULL, null=True, blank=True, related_name='feeds')
+
+    class Meta:
+        constraints = [
+            # Un plan ne distribue qu'une fois par jour ; une distribution auto
+            # ANNULÉE à la main n'est donc jamais recréée.
+            models.UniqueConstraint(fields=['plan', 'date'], condition=models.Q(plan__isnull=False),
+                                    name='unique_feed_plan_day'),
+        ]
 
 class HealthRecord(models.Model):
     lot = models.ForeignKey(Lot, on_delete=models.CASCADE, related_name='health_records')
@@ -239,12 +249,20 @@ class Expense(models.Model):
     farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='expenses')
     # Salle concernée (facultatif). NULL = dépense commune à toute la ferme.
     lot = models.ForeignKey('Lot', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
+    # Créée automatiquement par une charge journalière (voir RecurringCharge).
+    recurring = models.ForeignKey('RecurringCharge', on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses')
     category = models.CharField(max_length=255)
     description = models.TextField()
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     date = models.DateField()
     status = models.CharField(max_length=20, choices=(('ACTIVE', 'Active'), ('ANNULEE', 'Annulée')), default='ACTIVE')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='expenses_created')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['recurring', 'date'], condition=models.Q(recurring__isnull=False),
+                                    name='unique_recurring_charge_day'),
+        ]
 
 class FeedInventory(models.Model):
     # Stock de matières premières — désormais au niveau FERME (stock général).
@@ -350,6 +368,50 @@ class HealthPurchase(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     expense = models.OneToOneField(Expense, on_delete=models.SET_NULL, null=True, blank=True, related_name='health_purchase_origin')
+
+AUTO_STATUS = (('ACTIVE', 'Actif'), ('PAUSED', 'En pause'), ('ENDED', 'Terminé'))
+
+
+class FeedPlan(models.Model):
+    """Distribution automatique : chaque jour, `daily_qty_kg` de l'aliment préparé
+    `feed_name` est distribué au lot (une Feed créée par jour, stock décrémenté).
+    Exécuté par la commande `run_auto_operations` (scheduler, toutes les 10 min)."""
+    farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='feed_plans')
+    lot = models.ForeignKey(Lot, on_delete=models.CASCADE, related_name='feed_plans')
+    feed_name = models.CharField(max_length=255)
+    daily_qty_kg = models.DecimalField(max_digits=10, decimal_places=2)
+    start_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=AUTO_STATUS, default='ACTIVE')
+    last_run_date = models.DateField(null=True, blank=True)
+    last_message = models.CharField(max_length=255, blank=True, default='')
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.lot.name} : {self.daily_qty_kg} kg/j de {self.feed_name}"
+
+
+class RecurringCharge(models.Model):
+    """Charge journalière automatique (salaire, gardiennage…) : une dépense RÉELLE
+    (Expense) est créée chaque jour — elle compte donc en Finance."""
+    farm = models.ForeignKey(Farm, on_delete=models.CASCADE, related_name='recurring_charges')
+    lot = models.ForeignKey(Lot, on_delete=models.SET_NULL, null=True, blank=True, related_name='recurring_charges')
+    category = models.CharField(max_length=255)
+    description = models.CharField(max_length=255)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    start_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=AUTO_STATUS, default='ACTIVE')
+    last_run_date = models.DateField(null=True, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.description} : {self.amount}/j"
+
 
 class StockAdjustment(models.Model):
     """Correction manuelle d'un stock (inventaire physique, perte, casse, produit

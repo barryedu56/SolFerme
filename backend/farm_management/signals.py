@@ -390,6 +390,13 @@ def _sync_preparation_expense(preparation):
 @receiver(post_delete, sender=FeedPreparationIngredient)
 def handle_feed_preparation_ingredient_change(sender, instance, **kwargs):
     recalculate_feed_inventory(instance.preparation.farm, instance.material_name)
+    # Coût du mélange (analyse) : juste quel que soit le chemin d'écriture
+    # (formulaire, synchro, admin…), puis ses distributions.
+    from .costing import compute_preparation_cost, refresh_feed_costs
+    prep = FeedPreparation.objects.filter(id=instance.preparation_id).select_related('farm').first()
+    if prep is not None:
+        compute_preparation_cost(prep)
+        refresh_feed_costs(prep.farm, prep.feed_name)
 
 @receiver(post_save, sender=HealthRecord)
 @receiver(post_delete, sender=HealthRecord)
