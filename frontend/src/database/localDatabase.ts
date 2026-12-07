@@ -381,7 +381,7 @@ export const getNextOfflineId = async (): Promise<number> => {
 };
 
 /** UUID v4 sans dépendance (RN/web). */
-const generateClientUuid = (): string => {
+export const generateClientUuid = (): string => {
   const g: any = globalThis as any;
   if (g?.crypto?.randomUUID) {
     try { return g.crypto.randomUUID(); } catch { /* fallthrough */ }

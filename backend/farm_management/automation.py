@@ -140,7 +140,10 @@ def run_production_plan(plan, today=None):
     created = 0
     carry = Decimal(plan.carry or 0)
     for day in _days(plan, today):
-        if day >= lot.purchase_date and not Production.objects.filter(plan=plan, date=day).exists():
+        # Jour déjà saisi À LA MAIN : on ne double pas la production (la saisie
+        # réelle prime sur l'automatique).
+        manual_done = Production.objects.filter(lot=lot, date=day, status='ACTIVE', plan__isnull=True).exists()
+        if day >= lot.purchase_date and not manual_done and not Production.objects.filter(plan=plan, date=day).exists():
             total = carry + Decimal(plan.daily_casiers)
             n = int(total)  # partie entière ; le reste est reporté
             carry = total - n

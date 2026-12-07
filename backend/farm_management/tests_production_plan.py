@@ -105,3 +105,28 @@ class ProductionPlanTestCase(TestCase):
         self.assertTrue(s['production']['auto'])
         self.assertEqual(s['production']['casiers'], 17)
         self.assertEqual(s['production_plans'][0]['daily_casiers'], 17)
+
+
+class ProductionPlanManualDayTestCase(ProductionPlanTestCase):
+    def test_manual_day_is_not_doubled(self):
+        Production.objects.create(lot=self.lot, date=date(2026, 12, 2), casiers_produits=99, casiers_vendables=99)
+        p = self.plan(rate='22')
+        run_production_plan(p, TODAY)
+        auto_days = set(Production.objects.filter(plan=p).values_list('date', flat=True))
+        self.assertNotIn(date(2026, 12, 2), auto_days)          # saisi à la main ce jour-là
+        self.assertEqual(len(auto_days), 3)                     # 1, 3 et 4 décembre
+        self.assertEqual(Production.objects.filter(lot=self.lot, date=date(2026, 12, 2)).count(), 1)
+
+
+class ClientUuidDedupTestCase(ProductionPlanTestCase):
+    """Même saisie envoyée deux fois avec le même client_uuid (réponse perdue,
+    puis renvoi par la file hors ligne) → une seule production."""
+    def test_same_uuid_twice_creates_once(self):
+        body = {'lot': self.lot.id, 'date': '2026-12-04', 'casiers_produits': 99, 'casiers_vendables': 99,
+                'oeufs_casses': 0, 'client_uuid': '3ed12e20-c7f9-456e-8f7f-9477e41f919a'}
+        r1 = self.api.post('/api/productions/', body, format='json')
+        r2 = self.api.post('/api/productions/', body, format='json')
+        self.assertEqual(r1.status_code, 201)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r1.data['id'], r2.data['id'])
+        self.assertEqual(Production.objects.filter(lot=self.lot, date=date(2026, 12, 4)).count(), 1)

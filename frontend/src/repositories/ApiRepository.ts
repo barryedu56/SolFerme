@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { apiClient, fetchAll } from '../api/client';
 import { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { buildLocalResponse, getLocalData, handleOfflineWrite, CANCELLABLE_TABLES } from './dataSources/LocalApiFallback';
-import { deleteRow, fetchRow, queryAll, queryOne, updateRow } from '../database/localDatabase';
+import { generateClientUuid, deleteRow, fetchRow, queryAll, queryOne, updateRow } from '../database/localDatabase';
 import { getEndpointId, getTableNameFromEndpoint, parseEndpoint } from '../utils/offlineSyncUtils';
 import { syncManager } from '../utils/syncManager';
 import { emitDataChange } from '../utils/dataEvents';
@@ -1246,6 +1246,18 @@ export class ApiRepository {
   async post<T = any>(endpoint: string, body?: unknown, config?: AxiosRequestConfig): Promise<AxiosResponse<T>> {
     await this.assertOnlineForAccount(endpoint);
     if (this.isSyncable(endpoint)) {
+      // 🔧 Anti-doublon (connexion lente) : l'identifiant `client_uuid` est fixé
+      // DÈS le premier envoi, et la file hors-ligne réutilise le même. Avant, le
+      // premier POST partait sans : si le serveur l'enregistrait mais que la
+      // réponse arrivait trop tard (délai dépassé), l'app le mettait en file
+      // avec un NOUVEL identifiant → enregistré deux fois à la synchro
+      // (production du 04/12/2026 en double). Le serveur (IdempotentCreateMixin)
+      // renvoie l'objet déjà créé quand il reconnaît l'identifiant.
+      if (body && typeof body === 'object' && !Array.isArray(body)
+          && !(typeof FormData !== 'undefined' && body instanceof FormData)
+          && !(body as any).client_uuid) {
+        body = { ...(body as any), client_uuid: generateClientUuid() };
+      }
       if (!(await this.isOnline())) {
         try {
           const row = await handleOfflineWrite<T>('POST', endpoint, body);
