@@ -68,6 +68,13 @@ def recalculate_feed_inventory(farm, feed_type):
 
     adjusted = _adjustments_total(farm, 'FEED', feed_type)
 
+    # Matière qui n'existe plus nulle part (ex. achat renommé) : pas de ligne fantôme.
+    if not FeedPurchase.objects.filter(farm=farm, feed_type=feed_type).exists() \
+            and not StockAdjustment.objects.filter(farm=farm, item_type='FEED', item_name=feed_type, status='ACTIVE').exists() \
+            and not FeedPreparationIngredient.objects.filter(preparation__farm=farm, material_name=feed_type).exists():
+        FeedInventory.objects.filter(farm=farm, feed_type=feed_type).delete()
+        return
+
     inventory, _ = FeedInventory.objects.get_or_create(farm=farm, feed_type=feed_type)
     inventory.quantity_kg = max(0, float(total_purchased) - float(total_used_in_preparations) + float(adjusted))
     inventory.save()
@@ -142,8 +149,16 @@ def recalculate_health_inventory(farm, product_name):
     ).exists()
 
     if not purchase_info and not has_adjustments:
-        # Si plus d'achats actifs (ni d'ajustement), on peut mettre le stock à 0
-        HealthInventory.objects.filter(farm=farm, product_name=product_name).update(quantity=0)
+        # Plus d'achat actif ni d'ajustement. Si aucun soin n'utilise ce nom, la
+        # ligne n'a plus de raison d'être (ex. achat renommé) : on la supprime ;
+        # sinon stock à 0.
+        # (un achat annulé garde sa ligne à 0 ; seul un nom qui n'existe plus
+        # dans aucun achat — achat renommé — est supprimé)
+        if HealthRecord.objects.filter(lot__farm=farm, product_name=product_name).exists() \
+                or HealthPurchase.objects.filter(farm=farm, product_name=product_name).exists():
+            HealthInventory.objects.filter(farm=farm, product_name=product_name).update(quantity=0)
+        else:
+            HealthInventory.objects.filter(farm=farm, product_name=product_name).delete()
         return
 
     total_purchased = HealthPurchase.objects.filter(
@@ -257,11 +272,25 @@ def handle_chicken_movement_change(sender, instance, **kwargs):
         if instance.type == 'VENTE' and instance.sale:
             Sale.objects.filter(id=instance.sale.id).update(status='ANNULEE')
 
+@receiver(pre_save, sender=FeedPurchase)
+@receiver(pre_save, sender=HealthPurchase)
+def remember_purchase_previous_name(sender, instance, **kwargs):
+    """Achat renommé (ex. « Ashley 95% » → « Ashokly 95% ») : on retient l'ancien
+    nom pour recalculer AUSSI son stock — sinon une ligne fantôme restait."""
+    instance._previous_name = None
+    if instance.pk:
+        field = 'feed_type' if sender is FeedPurchase else 'product_name'
+        instance._previous_name = sender.objects.filter(pk=instance.pk).values_list(field, flat=True).first()
+
+
 @receiver(post_save, sender=FeedPurchase)
 @receiver(post_delete, sender=FeedPurchase)
 def handle_feed_purchase_change(sender, instance, **kwargs):
     if instance.farm_id:
         recalculate_feed_inventory(instance.farm, instance.feed_type)
+        old = getattr(instance, '_previous_name', None)
+        if old and old != instance.feed_type:
+            recalculate_feed_inventory(instance.farm, old)
 
     # Recharger pour avoir le lien expense à jour
     instance.refresh_from_db()
@@ -303,6 +332,9 @@ def handle_feed_purchase_change(sender, instance, **kwargs):
 def handle_health_purchase_change(sender, instance, **kwargs):
     if instance.farm_id:
         recalculate_health_inventory(instance.farm, instance.product_name)
+        old = getattr(instance, '_previous_name', None)
+        if old and old != instance.product_name:
+            recalculate_health_inventory(instance.farm, old)
 
     # Recharger pour avoir le lien expense à jour
     instance.refresh_from_db()
